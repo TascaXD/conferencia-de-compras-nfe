@@ -1,0 +1,681 @@
+"""Conferência local de NF-e e pedidos de compra."""
+import argparse
+from collections import Counter, defaultdict
+from decimal import Decimal, InvalidOperation
+import json
+from pathlib import Path
+import re
+import tkinter as tk
+from tkinter import filedialog, messagebox, ttk
+import unicodedata
+import xml.etree.ElementTree as ET
+from importar_pedidos import cnpj, import_orders
+
+
+ROOT = Path(__file__).resolve().parent
+ALIASES = {'CTRL': 'CONTROLE', 'C': 'COM', 'S': 'SEM', 'SWTCH': 'SWITCH'}
+VARIANTS = {'PRETO', 'BRANCO', 'VERDE', 'AZUL', 'VERMELHO', 'ROSA',
+            'ROXO', 'INDIGO', 'XBOX', 'SWITCH', 'PS5', 'PS4'}
+
+
+def text_key(value):
+    cleaned = re.sub(r'\b(?:CX|UN)\s*/\s*\d+\s*$', '', str(value).upper())
+    folded = unicodedata.normalize('NFKD', cleaned.replace('C/', 'COM ').replace('S/', 'SEM '))
+    return ' '.join(ALIASES.get(word, word) for word in
+                    re.findall('[A-Z0-9]+', folded.encode('ascii', 'ignore').decode()))
+
+
+def gtin(value):
+    value = str(value or '').strip()
+    if not re.fullmatch(r'[0-9]{8}|[0-9]{12,14}', value) or not int(value):
+        return ''
+    weighted = sum(int(digit) * (3 if i % 2 == 0 else 1)
+                   for i, digit in enumerate(reversed(value[:-1])))
+    return value.zfill(14) if (weighted + int(value[-1])) % 10 == 0 else ''
+
+
+def query_terms(description):
+    words = [word for word in text_key(description).split()
+             if word not in {'COM', 'SEM', 'CX', 'UN', 'UND', 'FIO'} and not word.isdigit()]
+    terms = [text_key(description), ' '.join(words[:3]), ' '.join(words[:2])]
+    return tuple(dict.fromkeys(term for term in terms if term))
+
+
+def read_invoice(path):
+    root = ET.parse(path).getroot()
+    info = root if root.tag.rsplit('}', 1)[-1] == 'infNFe' else root.find('.//{*}infNFe')
+    if info is None:
+        raise ValueError('O XML selecionado não contém uma NF-e.')
+    value = lambda field: info.findtext(field, default='')
+    invoice = dict(key=info.get('Id', '').removeprefix('NFe'), number=value('{*}ide/{*}nNF'),
+                   supplier=value('{*}emit/{*}xNome'), cnpj=value('{*}emit/{*}CNPJ'),
+                   recipient=value('{*}dest/{*}CNPJ'), items=[])
+    seen_lines = set()
+    for position, detail in enumerate(info.findall('{*}det'), 1):
+        line = detail.get('nItem', '').strip()
+        if not re.fullmatch(r'[1-9][0-9]*', line) or line in seen_lines:
+            raise ValueError(f'Número de item ausente, inválido ou repetido na posição {position} da NF-e.')
+        seen_lines.add(line)
+        product = detail.find('{*}prod')
+        if product is None:
+            raise ValueError(f'Item {line} da NF-e sem o elemento prod.')
+        fields = {name: product.findtext('{*}' + name, default='') for name in
+                  ('cProd', 'xProd', 'cEAN', 'qCom', 'uCom', 'xPed')}
+        if not all(fields[key].strip() for key in ('cProd', 'xProd', 'uCom')):
+            raise ValueError(f'Item {line} da NF-e sem código, descrição ou unidade.')
+        try:
+            quantity = Decimal(fields['qCom'])
+        except InvalidOperation as error:
+            raise ValueError(f'Quantidade inválida no item {line} da NF-e.') from error
+        if not quantity.is_finite() or quantity <= 0:
+            raise ValueError('Quantidade inválida no item ' + detail.get('nItem', '?'))
+        invoice['items'].append(dict(line=detail.get('nItem', ''), code=fields['cProd'],
+            name=fields['xProd'], gtin=fields['cEAN'], qty=quantity, unit=fields['uCom'],
+            order=fields['xPed']))
+    if not invoice['items']:
+        raise ValueError('A NF-e não contém itens.')
+    return invoice
+
+
+def units_in_order(item, order_unit):
+    invoice_unit = unit_key(item['unit'])
+    order_unit = unit_key(order_unit)
+    if invoice_unit and invoice_unit == order_unit:
+        return item['qty']
+    if invoice_unit == 'CX' and order_unit == 'UN':
+        pack = re.search(r'\bCX\s*/\s*([1-9][0-9]*)\s*$', item['name'], re.I)
+        if pack:
+            return item['qty'] * int(pack[1])
+    return None
+
+
+def candidates(item, products):
+    target = set(text_key(item['name']).split())
+    found = []
+    for sku, product in products.items():
+        name = text_key(product['name'])
+        words = set(name.split())
+        shared = (target & words) - {'COM', 'SEM', 'DE', 'PARA', 'CX', 'UN', 'UND', '1'}
+        if len(shared) < 2:
+            continue
+        score = len(shared) * 3
+        if any(term in name for term in query_terms(item['name'])):
+            score += 4
+        different_variant = (target & VARIANTS) - words
+        target_wire = {'COM', 'FIO'} <= target
+        product_wireless = {'SEM', 'FIO'} <= words
+        score -= 3 * len(different_variant) + 5 * (target_wire and product_wireless)
+        if score >= 4:
+            found.append((score, sku))
+    return [sku for _, sku in sorted(found, key=lambda pair: (-pair[0], pair[1]))[:6]]
+
+
+def finite_quantity(value, sku):
+    try:
+        amount = Decimal(str(value))
+    except InvalidOperation as error:
+        raise ValueError(f'Quantidade inválida no SKU {sku}.') from error
+    if not amount.is_finite() or amount < 0:
+        raise ValueError(f'Quantidade inválida no SKU {sku}.')
+    return amount
+
+
+def unit_key(value):
+    value = str(value or '').strip().upper()
+    return 'UN' if value in {'UN', 'UND', 'UNID'} else value
+
+
+def group_order_items(items):
+    groups = {}
+    for row in items:
+        unit = unit_key(row.get('unit'))
+        details = {k: v for k, v in row.items()
+                   if k not in {'qty', 'unit', 'line', 'line_id', 'name', 'gtin', 'supplier_codes'}}
+        details.update(name=' '.join(row['name'].upper().split()), unit=unit,
+                       gtin=gtin(row.get('gtin')) or str(row.get('gtin') or '').strip(),
+                       supplier_codes=sorted(set(row.get('supplier_codes', []))))
+        # Rows without units cannot be proved equivalent.
+        key = json.dumps(details, sort_keys=True, default=str) if unit else len(groups)
+        qty = finite_quantity(row['qty'], row['sku'])
+        if key in groups:
+            groups[key]['qty'] += qty
+            groups[key]['line_count'] += 1
+        else:
+            groups[key] = {**row, 'qty': qty, 'line_count': 1}
+    return list(groups.values())
+
+
+def invalid_invoice_gtin(item):
+    raw = str(item.get('gtin') or '').strip()
+    return bool(raw and text_key(raw) != 'SEM GTIN' and not gtin(raw))
+
+
+def evaluate(invoice, source, choices=None):
+    choices = choices or {}
+    expected = source.get('invoice_key')
+    if expected and expected != invoice['key']:
+        raise ValueError('A captura de pedidos é de outra NF-e.')
+    supplied_cnpj = cnpj(source.get('supplier_cnpj'))
+    if supplied_cnpj and supplied_cnpj != cnpj(invoice['cnpj']):
+        raise ValueError('O CNPJ do fornecedor da captura difere do XML.')
+    if (source.get('complete') is not True or not supplied_cnpj or
+            (not expected and source.get('kind') != 'order_export')):
+        return ([(item, '', 'Consulta incompleta', []) for item in invoice['items']],
+                [], ['Confirme a origem dos pedidos, a chave da nota ou a seleção explícita da exportação, e o CNPJ.'], {})
+    orders = [{**o, "items": group_order_items(o["items"])} for o in source["orders"]]
+    products = {p['sku']: p for p in source.get('products', [])}
+    indexed = defaultdict(list)
+    codes = defaultdict(set)
+    catalog_codes = defaultdict(set)
+    supplier_codes = defaultdict(set)
+    order_ids = set()
+    for product in products.values():
+        if gtin(product.get('gtin')):
+            catalog_codes[product['sku']].add(gtin(product['gtin']))
+            codes[product['sku']].update(catalog_codes[product['sku']])
+        supplier_codes[product['sku']].update(product.get('supplier_codes', []))
+    for order in orders:
+        if order['id'] in order_ids:
+            raise ValueError(f"Pedido {order['id']} repetido. Selecione somente uma exportação dele.")
+        order_ids.add(order['id'])
+        if order.get('supplier_cnpj') and cnpj(order['supplier_cnpj']) != supplied_cnpj:
+            raise ValueError(f"CNPJ divergente no pedido {order['id']}.")
+        for row in order['items']:
+            sku = row['sku']
+            products.setdefault(sku, row)
+            indexed[sku].append((order, row))
+            if gtin(row.get('gtin')):
+                codes[sku].add(gtin(row['gtin']))
+            supplier_codes[sku].update(row.get('supplier_codes', []))
+    destination = source.get('branches', {}).get(invoice['recipient'])
+    results, actions, observations = [], [], []
+    holds = set()
+    hold_all = False
+    applied = defaultdict(Decimal)
+    used = set()
+    for item in invoice['items']:
+        code = gtin(item['gtin'])
+        if invalid_invoice_gtin(item):
+            observations.append(f'Item {item["line"]} · GTIN inválido na NF-e: {item["gtin"]}.')
+        barcode = {sku for sku, values in codes.items() if code and code in values}
+        supplier = {sku for sku, values in supplier_codes.items() if item['code'] and item['code'] in values}
+        conflicts = {sku for sku in supplier if code and codes[sku] and code not in codes[sku]}
+        verified = (barcode & supplier if barcode and supplier else barcode | supplier) - conflicts
+        selection = sorted(barcode | supplier) or candidates(item, products)
+        sku = next(iter(verified)) if len(verified) == 1 and not conflicts else ''
+        chosen_order, chosen_sku = choices.get(item['line'], ('', ''))
+        if chosen_sku and any(o['id'] == chosen_order for o, _ in indexed[chosen_sku]):
+            sku = chosen_sku
+        if not sku:
+            status = 'GTIN conflitante' if conflicts else ('Verificar SKU' if selection else 'Item não localizado nos pedidos consultados')
+            if barcode or supplier:
+                holds.update(barcode | supplier)
+            else:
+                hold_all = True
+            if selection:
+                observations.append(f'Item {item["line"]} · SKUs para revisar: {", ".join(selection)}.')
+            results.append((item, '', status, selection))
+            continue
+        options = indexed[sku]
+        if chosen_order:
+            options = [(o, r) for o, r in options if o['id'] == chosen_order]
+        if len(options) > 1:
+            holds.add(sku)
+            order_numbers = sorted({o['id'] for o, _ in options})
+            if len(order_numbers) == 1:
+                used.add(order_numbers[0])
+                item = {**item, 'matched_order': order_numbers[0]}
+                status = 'Linhas do pedido não equivalentes'
+                observations.append(f'Item {item["line"]} · SKU {sku} no pedido {order_numbers[0]}. '
+                                    'As linhas têm unidades ou dados de produto diferentes, ou a unidade está ausente. '
+                                    'Confirme as linhas na exportação antes de concluir o saldo.')
+            else:
+                status = 'Verificar pedido'
+                observations.append(f'Item {item["line"]} · SKU {sku} aparece nos pedidos '
+                                    f'{", ".join(order_numbers)}.')
+        elif not options:
+            status = 'Item não localizado nos pedidos consultados'
+        else:
+            order, row = options[0]
+            amount = units_in_order(item, row.get('unit'))
+            order_gtin = gtin(row.get('gtin'))
+            if code and order_gtin and code != order_gtin:
+                holds.add(sku)
+                status = 'GTIN conflitante'
+                observations.append(f'Item {item["line"]} · GTIN da NF-e difere do GTIN '
+                                    f'do SKU {sku} no pedido {order["id"]}.')
+            elif amount is None:
+                used.add(order['id'])
+                item = {**item, 'matched_order': order['id'], 'matched_row': row}
+                holds.add(sku)
+                status = 'Verificar embalagem' if row.get('unit') else 'Unidade do pedido ausente'
+                observations.append(f'SKU {sku} · NF-e em {item["unit"]}, pedido {order["id"]} '
+                                    f'em {row.get("unit") or "unidade não informada"}.')
+            else:
+                applied[(order['id'], sku)] += amount
+                used.add(order['id'])
+                status = f'Vinculado ao pedido {order["id"]}'
+                evidence = []
+                if chosen_order and chosen_sku:
+                    evidence.append('revisão manual')
+                else:
+                    if code and code == gtin(row.get('gtin')):
+                        evidence.append('GTIN do pedido')
+                    elif code and code in catalog_codes[sku]:
+                        evidence.append('GTIN do catálogo')
+                    elif code and sku in barcode:
+                        evidence.append('GTIN de outra linha do SKU na captura')
+                    if sku in supplier:
+                        evidence.append('código do fornecedor')
+                item = {**item, 'matched_order': order['id'],
+                        'link': {'row': row, 'quantity': amount, 'evidence': ' + '.join(evidence)}}
+        results.append((item, sku, status, []))
+    if hold_all:
+        observations.append('Saldos suspensos. Há item sem identificação suficiente para determinar quais pedidos ele afeta.')
+    orders_with_quantities = {order_id for order_id, _ in applied}
+    for order in orders:
+        order_id = order['id']
+        if order_id not in used:
+            continue
+        if not destination or not order.get('branch'):
+            actions.append(('Verificar filial', order_id, '', '', 'Confira a empresa do pedido e o destinatário da NF-e.'))
+        elif text_key(order['branch']) not in (text_key(destination), 'TODAS'):
+            actions.append(('Corrigir filial', order_id, '', '', f"{order['branch']} → {destination}"))
+        if hold_all or order_id not in orders_with_quantities:
+            continue
+        counts = Counter(row['sku'] for row in order['items'])
+        for row in order['items']:
+            sku = row['sku']
+            if counts[sku] > 1 or sku in holds or not unit_key(row.get('unit')):
+                continue
+            delta = finite_quantity(row['qty'], sku) - applied[(order_id, sku)]
+            if delta:
+                action = 'Deixar em aberto' if delta > 0 else 'Adicionar ao pedido'
+                actions.append((action, order_id, sku, f'{abs(delta):f} {row["unit"].strip()}', row['name']))
+    return results, actions, observations, products
+
+
+def report(invoice, source, choices=None):
+    results, actions, notes, _ = evaluate(invoice, source, choices)
+    if results and results[0][2] == 'Consulta incompleta':
+        details = source.get('catalog_notes') or notes
+        return [('title', f'NF-e {invoice["number"]}'), ('heading', 'Conferência incompleta')] + [
+            ('body', detail) for detail in details]
+    linked = defaultdict(list)
+    pending = []
+    for item, sku, status, selection in results:
+        if status.startswith('Vinculado ao pedido '):
+            linked[status.split()[-1]].append((item, sku))
+        else:
+            pending.append((item, sku, status, selection))
+    all_held = any(note.startswith('Saldos suspensos.') for note in notes)
+    count = len(source['orders'])
+    blocks = [('title', f'NF-e {invoice["number"]} · {count} pedido(s) encontrado(s)')]
+    if pending:
+        blocks.append(('action', 'Há itens pendentes. Confira as orientações abaixo antes da entrada.'))
+    for order in source['orders']:
+        number = order['id']
+        blocks.append(('heading', f'Pedido {number} · {len(order["items"])} item(ns) · {order.get("branch") or "filial não informada"}'))
+        by_sku = {row['sku']: row for row in order['items']}
+        if not linked[number] and not any(sku in by_sku for _, sku, _, _ in pending):
+            blocks.append(('action', 'Sem vínculo confirmado com os itens da NF-e.'))
+            for row in order['items'][:3]:
+                qty = format(finite_quantity(row['qty'], row['sku']).normalize(), 'f')
+                unit = row.get('unit') or 'unidade ausente'
+                blocks.append(('body', f'{qty} {unit} · SKU {row["sku"]} · {row["name"]}'))
+            if len(order['items']) > 3:
+                blocks.append(('note', f'Mais {len(order["items"]) - 3} item(ns) registrados no pedido.'))
+        for item, sku in linked[number]:
+            link = item['link']
+            row = link['row']
+            amount = link['quantity']
+            blocks.append(('body', f'{item["name"]} · SKU {sku} · {link["evidence"]}\n'
+                           f'NF-e {item["qty"]:f} {item["unit"]} · Pedido {row["qty"]} {row["unit"]}'))
+            if row['line_count'] > 1:
+                blocks.append(('note', f'{row["line_count"]} linhas equivalentes somadas.'))
+            if invalid_invoice_gtin(item):
+                blocks.append(('action', f'GTIN inválido na NF-e · item {item["line"]} · {item["gtin"]}.'))
+            if item.get('order'):
+                blocks.append(('note', f'Referência informada na NF-e (xPed) · {item["order"]}'))
+            if unit_key(item['unit']) != unit_key(row['unit']):
+                factor = amount / item['qty']
+                blocks.append(('note', f'Conversão {item["unit"]} × {factor:f} = {amount:f} {row["unit"]}. '
+                               'Fator CX/n informado na descrição da NF-e.'))
+        if not source.get('branches', {}).get(invoice['recipient']) and not any(
+                a[0]=='Verificar filial' and a[1]==number for a in actions):
+            blocks.append(('action', 'Verificar filial · Confirme a empresa do pedido e o destinatário da NF-e.'))
+        for action, target, sku, qty, detail in actions:
+            if target != number:
+                continue
+            if sku:
+                amount, unit = qty.split(' ', 1)
+                blocks.append(('action', f'{action} · {format(Decimal(amount).normalize(), "f")} {unit} do SKU {sku}.'))
+            else:
+                blocks.append(('action', f'{action} · {detail}'))
+        affected = [(item, sku, status, selection) for item, sku, status, selection in pending
+                    if (sku and sku in by_sku) or set(selection).intersection(by_sku) or
+                    (not sku and not selection)]
+        unresolved_skus = [sku for sku, count in Counter(
+            row['sku'] for row in group_order_items(order['items'])).items() if count > 1]
+        if unresolved_skus:
+            blocks.append(('action', 'Saldo pendente para SKU(s) com linhas não equivalentes · '
+                           + ', '.join(unresolved_skus) + '.'))
+        if all_held:
+            blocks.append(('action', 'Saldo pendente até identificar os itens sem vínculo.'))
+        elif affected:
+            lines = ', '.join(item['line'] for item, _, _, _ in affected)
+            blocks.append(('action', f'Conferência pendente · revise os itens {lines} da NF-e.'))
+        elif any(invalid_invoice_gtin(item) for item, _ in linked[number]):
+            blocks.append(('action', 'Conferência com ressalva · revise o GTIN inválido da NF-e.'))
+        elif linked[number] and not pending and not unresolved_skus and all(unit_key(row.get('unit')) for row in order['items']) and not any(a[1] == number and a[2] for a in actions):
+            blocks.append(('body', 'Quantidades conferidas.'))
+    if pending:
+        blocks.append(('heading', 'Itens da nota a verificar'))
+    for item, sku, status, selection in pending:
+        choices_text = f' · SKU {sku}' if sku else ''
+        blocks.append(('action', f'Item {item["line"]} · {status}{choices_text}'))
+        blocks.append(('body', f'{item["qty"]:f} {item["unit"]} · {item["name"]}\n'
+                       f'Cód. fornecedor {item["code"]} · GTIN {item["gtin"] or "ausente"}'))
+        if invalid_invoice_gtin(item):
+            blocks.append(('action', f'GTIN inválido na NF-e · {item["gtin"]}.'))
+        if item.get('order'):
+            blocks.append(('note', f'Referência informada na NF-e (xPed) · {item["order"]}'))
+    notes = notes + source.get('catalog_notes', [])
+    if notes:
+        blocks.append(('heading', 'Observações'))
+        blocks.extend(('note', note) for note in notes)
+    return blocks
+
+
+
+def short_quantity(value):
+    return format(Decimal(value).normalize(), 'f').replace('.', ',')
+
+
+def order_action(action, order_rows):
+    label, _, sku, qty, detail = action
+    if not sku:
+        wording = 'Ajustar filial' if label == 'Corrigir filial' else label
+        return f'{wording} · {detail}'
+    number, unit = qty.split(' ', 1)
+    amount = f'{short_quantity(number)} {unit}'
+    if label == 'Adicionar ao pedido':
+        current = order_rows[sku]['qty']
+        target = current + Decimal(number)
+        return (f'Ajustar quantidade · SKU {sku} de {short_quantity(current)} para '
+                f'{short_quantity(target)} {unit} · {detail}. Vieram {amount} a mais.')
+    return f'Deixar em aberto · {amount} do SKU {sku} · {detail}.'
+
+
+def pending_action(item, sku, status):
+    name = f'{short_quantity(item["qty"])} {item["unit"]} · {item["name"]}'
+    product = f'SKU {sku}' if sku else name
+    if status in ('Verificar embalagem', 'Unidade do pedido ausente'):
+        row = item['matched_row']
+        unit = row.get('unit') or 'unidade ausente'
+        return (f'Verificar unidade · {product} · NF-e {short_quantity(item["qty"])} {item["unit"]}'
+                f' · Pedido {short_quantity(row["qty"])} {unit}.')
+    if status == 'Item não localizado nos pedidos consultados':
+        sku_label = f' · SKU {sku}' if sku else ''
+        return f'{name}{sku_label} · {status}.'
+    return f'{status} · {product}.'
+
+
+def summary_report(invoice, source):
+    results, actions, notes, _ = evaluate(invoice, source)
+    title = ('title', f'NF-e {invoice["number"]}')
+    if results and results[0][2] == 'Consulta incompleta':
+        return [title, ('heading', 'Conferência incompleta')] + [
+            ('body', detail) for detail in (source.get('catalog_notes') or notes)]
+    if not source['orders']:
+        return [title, ('heading', 'Nenhum pedido encontrado')]
+
+    by_order = defaultdict(list)
+    unmatched = []
+    for item, sku, status, _ in results:
+        order_id = item.get('matched_order')
+        if order_id:
+            by_order[order_id].append((item, sku, status))
+        else:
+            unmatched.append((item, sku, status))
+    blocks = [title]
+    if not by_order:
+        if any(status == 'Verificar pedido' for _, _, status in unmatched):
+            blocks.append(('heading', 'Confirme o pedido dos SKUs que aparecem em mais de um pedido'))
+        else:
+            blocks.append(('heading', 'Nenhum pedido com itens da NF-e foi identificado'))
+
+    for order in source['orders']:
+        number = order['id']
+        if number not in by_order:
+            continue
+        blocks.append(('heading', f'Pedido {number}'))
+        order_actions = [action for action in actions if action[1] == number]
+        grouped = group_order_items(order['items'])
+        order_rows = {row['sku']: row for row in grouped}
+        blocks.extend(('action', order_action(action, order_rows)) for action in order_actions)
+        rows = by_order[number]
+        pending = [(item, sku, status) for item, sku, status in rows if 'link' not in item]
+        blocks.extend(('action', pending_action(*row)) for row in pending)
+        invalid_gtins = [sku for item, sku, _ in rows if invalid_invoice_gtin(item)]
+        if invalid_gtins:
+            blocks.append(('action', 'Verificar GTIN da NF-e · SKU ' + ', '.join(dict.fromkeys(invalid_gtins)) + '.'))
+        units_complete = all(unit_key(row.get('unit')) for row in grouped)
+        repeated = sorted(sku for sku, count in Counter(row['sku'] for row in grouped).items() if count > 1)
+        if repeated:
+            blocks.append(('action', 'Revisar linhas diferentes no pedido · SKU ' + ', '.join(repeated) + '.'))
+        if not pending and not unmatched and not invalid_gtins and not repeated and units_complete and not any(
+                action[2] for action in order_actions):
+            blocks.append(('body', 'Quantidades conferem.'))
+        elif unmatched:
+            blocks.append(('note', 'Confira os itens sem pedido antes de ajustar o saldo.'))
+        elif not units_complete and not pending:
+            blocks.append(('action', 'Verificar unidade dos produtos sem unidade informada no pedido.'))
+
+    if unmatched:
+        blocks.append(('heading', 'Itens da NF-e sem pedido confirmado'))
+        blocks.extend(('action', pending_action(*row)) for row in unmatched)
+    return blocks
+
+
+def failure_report(invoice, error):
+    message = str(error) or type(error).__name__
+    if isinstance(error, ValueError) and message.startswith((
+            'Nenhum pedido apareceu em Pedidos', 'Os pedidos encontrados pelo nome têm CNPJ diferente')):
+        heading = 'Nenhum pedido encontrado para esta NF-e'
+    else:
+        heading = 'Conferência interrompida'
+    return [('title', f'NF-e {invoice["number"]}'), ('heading', heading), ('body', message)]
+
+
+def live_source(invoice, cancel=None, on_progress=None):
+    import subprocess
+    import sys
+    import tempfile
+    from time import monotonic
+    process = subprocess.run(['tasklist', '/FI', 'IMAGENAME eq VENDAS.exe', '/FO', 'CSV', '/NH'],
+                             capture_output=True, timeout=8, creationflags=subprocess.CREATE_NO_WINDOW)
+    if process.returncode:
+        raise ValueError('O Windows não conseguiu verificar se o Intersig está aberto.')
+    import csv
+    processes = [row for row in csv.reader(process.stdout.decode('mbcs', 'replace').splitlines())
+                 if len(row) > 1 and row[0].lower() == 'vendas.exe']
+    if not processes:
+        raise ValueError('O Intersig está fechado. Abra-o, faça login e tente novamente.')
+    if len(processes) != 1:
+        raise ValueError('Há mais de uma sessão do Intersig. Deixe apenas a sessão da conferência aberta.')
+    request = dict(pid=int(processes[0][1]), invoice={
+        key: invoice[key] for key in ('key', 'supplier', 'cnpj')})
+    with tempfile.TemporaryDirectory() as directory:
+        result = Path(directory) / 'resultado.json'
+        result.touch()
+        if cancel is not None and cancel.is_set():
+            raise ValueError('Consulta cancelada.')
+        reader = [sys.executable, '-I', '-B', str(ROOT / 'consultar_intersig.py'),
+                  processes[0][1], json.dumps(request["invoice"], ensure_ascii=True), str(result)]
+        with subprocess.Popen(reader, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                              creationflags=subprocess.CREATE_NO_WINDOW) as worker:
+            deadline = monotonic() + 120
+            while True:
+                try:
+                    worker.wait(timeout=.25)
+                    break
+                except subprocess.TimeoutExpired:
+                    stopped = cancel is not None and cancel.is_set()
+                    if stopped or monotonic() >= deadline:
+                        worker.kill()
+                        worker.wait()
+                        raise ValueError('Consulta cancelada.' if stopped else
+                                         'Tempo limite atingido. Verifique o Intersig e tente novamente.')
+        if worker.returncode or not result.stat().st_size:
+            raise ValueError('A consulta falhou. Verifique a sessão do Intersig e tente novamente.')
+        data = json.loads(result.read_text(encoding='utf-8'))
+        if data.get('admin_required'):
+            from autorizacao_leitor import consulta_autorizada
+
+            if cancel is not None and cancel.is_set():
+                raise ValueError('Consulta cancelada.')
+            return consulta_autorizada(request, cancel, on_progress)
+        if 'error' in data:
+            raise ValueError(data['error'])
+        return data['source']
+
+
+class App:
+    def __init__(self, window):
+        self.window = window
+        window.title('Conferência de Compras')
+        window.geometry('880x680')
+        window.minsize(580, 420)
+        header = tk.Frame(window, bg='#143849', padx=20, pady=14)
+        header.pack(fill='x')
+        tk.Label(header,text='Conferência de compras',font=('Segoe UI Semibold',19),
+                 bg='#143849',fg='white').pack(side='left')
+        self.button = ttk.Button(header,text='Selecionar XML',command=self.open_xml)
+        self.button.pack(side='right')
+        self.cancel_button = ttk.Button(header, text='Cancelar', command=self.cancel_query, state='disabled')
+        self.cancel_button.pack(side='right', padx=8)
+        self.resume_button = ttk.Button(header, text='Continuar', command=self.resume, state='disabled')
+        self.resume_button.pack(side='right')
+        self.loaded = None
+        self.cancel = None
+        self.closing = False
+        window.protocol('WM_DELETE_WINDOW', self.close)
+        pane = ttk.Frame(window, padding=(18, 12))
+        pane.pack(fill='both', expand=True)
+        self.text = tk.Text(pane, wrap='word', relief='flat', padx=12, pady=8,
+                            font=('Segoe UI', 11), background='white')
+        scroll = ttk.Scrollbar(pane, command=self.text.yview)
+        self.text.configure(yscrollcommand=scroll.set)
+        scroll.pack(side='right', fill='y')
+        self.text.pack(fill='both',expand=True)
+        for tag,size,color in [('title',17,'#163849'),('heading',13,'#164e64'),
+                               ('body',11,'#233946'),('action',11,'#814d16'),('note',10,'#526572')]:
+            self.text.tag_configure(tag,font=('Segoe UI Semibold' if tag in ('title','heading') else 'Segoe UI',size),
+                                    foreground=color,spacing1=9 if tag in ('title','heading') else 1,spacing3=2)
+        self.show([('body','Selecione o XML da nota para buscar os pedidos no Intersig.')])
+
+    def show(self, blocks):
+        self.text.configure(state='normal')
+        self.text.delete('1.0','end')
+        for tag, line in blocks:
+            self.text.insert('end',line+'\n',tag)
+        self.text.configure(state='disabled')
+        self.text.yview_moveto(0)
+
+    def open_xml(self):
+        path = filedialog.askopenfilename(filetypes=[('NF-e', '*.xml')])
+        if path:
+            self.start(Path(path))
+
+    def start(self, path):
+        try:
+            invoice = read_invoice(path)
+        except (OSError, ValueError, ET.ParseError) as error:
+            messagebox.showerror('XML inválido', str(error))
+            return
+        self.loaded = invoice
+        self.resume()
+
+    def resume(self):
+        if self.loaded is not None and self.cancel is None:
+            self.query_orders(self.loaded)
+
+    def query_orders(self, invoice):
+        import queue
+        import threading
+
+        done = queue.Queue()
+        progress = queue.Queue()
+        cancel = threading.Event()
+        self.cancel = cancel
+        self.button.state(['disabled'])
+        self.resume_button.state(['disabled'])
+        self.cancel_button.state(['!disabled'])
+        title = ('title', f'NF-e {invoice["number"]}')
+        self.show([title, ('body', f'Buscando pedidos de {invoice["supplier"]} no Intersig…')])
+
+        def work():
+            try:
+                source = live_source(invoice, cancel, progress.put)
+                done.put(summary_report(invoice, source))
+            except Exception as error:
+                done.put(failure_report(invoice, error))
+
+        def poll():
+            try:
+                blocks = done.get_nowait()
+            except queue.Empty:
+                message = None
+                while not progress.empty():
+                    message = progress.get_nowait()
+                if message is not None and not cancel.is_set():
+                    self.show([title, ('body', message)])
+                self.window.after(100, poll)
+                return
+            self.cancel = None
+            if self.closing:
+                self.window.destroy()
+                return
+            self.show([title, ('body', 'Consulta cancelada.')] if cancel.is_set() else blocks)
+            self.button.state(['!disabled'])
+            self.resume_button.state(['!disabled'])
+            self.cancel_button.state(['disabled'])
+
+        threading.Thread(target=work, daemon=True).start()
+        poll()
+
+    def cancel_query(self):
+        if self.cancel is not None:
+            self.cancel.set()
+            self.cancel_button.state(['disabled'])
+
+    def close(self):
+        self.closing = True
+        self.cancel_query()
+        if self.cancel is None:
+            self.window.destroy()
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser()
+    parser.add_argument('xml', nargs='?', type=Path)
+    parser.add_argument('--pedidos', type=Path, nargs='+')
+    parser.add_argument('--piloto', action='store_true')
+    args = parser.parse_args()
+    if args.xml and args.pedidos:
+        invoice = read_invoice(args.xml)
+        source = import_orders(args.pedidos, invoice)
+        rows, actions, notes, _ = evaluate(invoice, source)
+        print(json.dumps({'linhas': len(rows), 'vinculadas': sum(state.startswith('Vinculado')
+              for _, _, state, _ in rows), 'acoes': actions, 'observacoes': notes}, ensure_ascii=True))
+    else:
+        window = tk.Tk()
+        app = App(window)
+        if args.xml and args.piloto:
+            invoice = read_invoice(args.xml)
+            source = json.loads((ROOT/'pedidos-acco-piloto.json').read_text(encoding='utf-8'))
+            app.show([('note','Exemplo com pedidos capturados anteriormente.')] + summary_report(invoice, source))
+        elif args.xml:
+            app.start(args.xml)
+        window.mainloop()

@@ -1,0 +1,647 @@
+import ctypes as c
+import sys
+from ctypes import wintypes as t
+u=c.windll.user32
+cb=c.WINFUNCTYPE(t.BOOL,t.HWND,t.LPARAM)
+def info(h):
+ b=c.create_unicode_buffer(300);u.GetClassNameW(h,b,300);cls=b.value;b.value='';u.GetWindowTextW(h,b,300);return cls,b.value
+def enum(h):
+ a=[]
+ @cb
+ def f(w,l):a.append(w);return True
+ if h:u.EnumChildWindows(h,f,0)
+ else:u.EnumWindows(f,0)
+ return a
+def pid(h):
+ p=t.DWORD();u.GetWindowThreadProcessId(h,c.byref(p));return p.value
+
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+import time
+from decimal import Decimal
+from xml.etree import ElementTree as ET
+from PIL import Image
+
+class ConsultaIncompleta(Exception):
+    pass
+
+
+class PermissaoLeitor(ConsultaIncompleta):
+    pass
+
+def children(window, klass):
+    return [h for h in enum(window) if info(h)[0] == klass and u.IsWindowVisible(h)]
+
+def forms(klass):
+    return [h for root in enum(0) if pid(root) == PROCESS for h in [root] + enum(root)
+            if info(h)[0] == klass and u.IsWindowVisible(h)]
+
+def wait_form(klass, seconds=6):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        result = forms(klass)
+        if result:
+            return result[0]
+        time.sleep(.15)
+    raise ConsultaIncompleta('O Intersig não abriu a tela esperada. Confira se há uma mensagem ou uma edição aberta.')
+
+def rect(h):
+    r=t.RECT()
+    u.GetWindowRect(h,c.byref(r))
+    return r
+
+def capture(h):
+    r=rect(h)
+    width,height=r.right-r.left,r.bottom-r.top
+    g=c.windll.gdi32
+    dc=u.GetDC(h)
+    mem=g.CreateCompatibleDC(dc)
+    bmp=g.CreateCompatibleBitmap(dc,width,height)
+    old=g.SelectObject(mem,bmp)
+    try:
+        if not u.PrintWindow(h,mem,2):
+            raise ConsultaIncompleta('O Windows não conseguiu ler a janela do Intersig.')
+        import struct
+        g.SelectObject(mem,old)
+        header=struct.pack('<IiiHHIIiiII',40,width,-height,1,32,0,width*height*4,0,0,0,0)
+        pixels=c.create_string_buffer(width*height*4)
+        if not g.GetDIBits(mem,bmp,0,height,pixels,header,0):
+            raise ConsultaIncompleta('Não foi possível ler a grade.')
+        return Image.frombytes('RGB',(width,height),pixels.raw,'raw','BGRX')
+    finally:
+        g.SelectObject(mem,old)
+        g.DeleteObject(bmp)
+        g.DeleteDC(mem)
+        u.ReleaseDC(h,dc)
+
+def words(image):
+    import asyncio
+    from io import BytesIO
+
+    libraries = str(Path(__file__).parent / 'bibliotecas')
+    if libraries not in sys.path:
+        sys.path.insert(0, libraries)
+    from winrt.windows.media.ocr import OcrEngine
+    from winrt.windows.graphics.imaging import BitmapDecoder
+    from winrt.windows.storage.streams import DataWriter, InMemoryRandomAccessStream
+
+    async def recognize(data):
+        stream = InMemoryRandomAccessStream()
+        writer = DataWriter(stream)
+        writer.write_bytes(data)
+        await writer.store_async()
+        await writer.flush_async()
+        writer.detach_stream()
+        stream.seek(0)
+        decoder = await BitmapDecoder.create_async(stream)
+        bitmap = await decoder.get_software_bitmap_async()
+        engine = OcrEngine.try_create_from_user_profile_languages()
+        if engine is None:
+            raise ConsultaIncompleta('O Windows não tem um idioma de reconhecimento de texto disponível.')
+        result = await engine.recognize_async(bitmap)
+        return [dict(text=w.text,x=w.bounding_rect.x,y=w.bounding_rect.y,h=w.bounding_rect.height)
+                for line in result.lines for w in line.words]
+
+    with BytesIO() as buffer:
+        image.resize((image.width * 2, image.height * 2), Image.Resampling.LANCZOS).save(buffer, 'PNG')
+        return asyncio.run(recognize(buffer.getvalue()))
+
+def lines(data):
+    rows=[]
+    for word in sorted(data,key=lambda v:v['y']+v['h']/2):
+        y=(word['y']+word['h']/2)/2
+        if not rows or y-rows[-1][0]>5:
+            rows.append((y,[]))
+        rows[-1][1].append(word)
+    return [[v['text'] for v in sorted(row,key=lambda v:v['x'])] for _,row in rows]
+
+def key(h,k):
+    u.SendMessageW(h,256,k,0)
+    u.SendMessageW(h,257,k,0)
+
+def menu_id(menu,path):
+    for i in range(u.GetMenuItemCount(menu)):
+        buf=c.create_unicode_buffer(256)
+        u.GetMenuStringW(menu,i,buf,256,1024)
+        if buf.value.replace('&','') != path[0]:
+            continue
+        if len(path)==1:
+            if u.GetMenuState(menu,i,1024)&3: break
+            return u.GetMenuItemID(menu,i)
+        return menu_id(u.GetSubMenu(menu,i),path[1:])
+    raise ConsultaIncompleta('Menu de pedidos indisponível para este usuário.')
+
+def clean(value):
+    import unicodedata
+    return ' '.join(re.findall('[A-Z0-9]+',unicodedata.normalize('NFKD',value.upper()).encode('ascii','ignore').decode()))
+
+def decimal_br(value):
+    return Decimal(value.replace('.','').replace(',','.'))
+
+def read_cells(img, edges, count, row_height, start, indices):
+    from PIL import ImageChops
+    widths=[edges[i+1]-edges[i]+24 for i in indices]
+    offsets=[sum(widths[:i]) for i in range(len(widths))]
+    canvas=Image.new('RGB',(sum(widths)+20,count*34+12),'white')
+    for row in range(count):
+        for col,i in enumerate(indices):
+            y=start+row*row_height
+            cell=img.crop((edges[i]+2,y+2,edges[i+1]-1,y+row_height-2))
+            red,green,blue=cell.split()
+            gray=ImageChops.lighter(ImageChops.lighter(red,green),blue)
+            back=cell.getpixel((max(0,cell.width-2),0))
+            if back[2]>130 and max(back[:2])<120:
+                gray=ImageChops.invert(red)
+            elif max(back)<210:
+                gray=gray.point(lambda v:min(255,int(v*255/max(1,max(back)))))
+            canvas.paste(gray,(offsets[col]+8,row*34+7))
+    batch=words(canvas)
+    cells=[[[] for _ in indices] for row in range(count)]
+    for w in batch:
+        x=w['x']/2
+        row=int((w['y']+w['h']/2)/2//34)
+        col=max((i for i,off in enumerate(offsets) if x>=off),default=0)
+        if 0<=row<count:cells[row][col].append((x,w['text']))
+    return [[' '.join(s for _,s in sorted(col)) for col in row] for row in cells]
+
+def isolated_cell(img, bounds, scale=1):
+    from PIL import ImageOps
+
+    cell = img.crop(bounds)
+    background = cell.getpixel((cell.width - 1, 1))
+    channel = cell.getchannel('R')
+    if background[0] < 105 and background[2] > 150:
+        channel = ImageOps.invert(channel)
+    channel = channel.point(lambda pixel: 0 if pixel < 155 else 255)
+    if scale > 1:
+        channel = channel.resize((channel.width * scale, channel.height * scale), Image.Resampling.NEAREST)
+    tile = ImageOps.expand(channel, border=16, fill=255).convert('RGB')
+    return ' '.join(token for row in lines(words(tile)) for token in row)
+
+
+def separation_grid_geometry(image):
+    edges = []
+    for x in range(5, image.width - 5):
+        previous = image.getpixel((x - 1, 2))
+        if (image.getpixel((x, 2)) != previous and image.getpixel((x + 1, 2)) == previous
+                and (not edges or x - edges[-1] > 4)):
+            edges.append(x)
+    if len(edges) != 13:
+        raise ConsultaIncompleta('As colunas da grade F7 não foram reconhecidas.')
+    probes = [edges[i] + 3 for i in (2, 3, 4, 5, 6)]
+
+    def horizontal_line(y, color):
+        return all(image.getpixel((x, y)) == (color, color, color) for x in probes)
+
+    headers = [y for y in range(12, min(image.height, 45)) if horizontal_line(y, 120)]
+    if len(headers) != 1:
+        raise ConsultaIncompleta('O cabeçalho da grade F7 não foi reconhecido.')
+    start = headers[0]
+    borders = [y for y in range(start + 1, image.height - 2) if horizontal_line(y, 192)]
+    if not borders:
+        raise ConsultaIncompleta('Nenhuma linha completa apareceu na grade F7.')
+    height = borders[0] - start
+    if not 16 <= height <= 36 or borders != list(range(start + height, borders[-1] + 1, height)):
+        raise ConsultaIncompleta('Os limites das linhas do F7 não ficaram legíveis.')
+    return edges, start, height, len(borders)
+
+
+def order_quantity_total(dialog, grid):
+    bounds = rect(dialog)
+    top = rect(grid).bottom - bounds.top
+    panel = capture(dialog).crop((0, top, bounds.right - bounds.left, bounds.bottom - bounds.top))
+    rows = [' '.join(row) for row in lines(words(panel))]
+    labels = [i for i, line in enumerate(rows[:-1]) if 'QTDE DE PRODUTOS DO PEDIDO' in clean(line)]
+    if len(labels) != 1:
+        raise ConsultaIncompleta('O total de produtos do pedido não ficou legível no F7.')
+    value = re.match(r'((?:\d{1,3}(?:\.\d{3})+|\d+)\s*,\s*\d+)(?:\s|$)', rows[labels[0] + 1])
+    if not value:
+        raise ConsultaIncompleta('Não foi possível confirmar a quantidade total do pedido no F7.')
+    return decimal_br(value[1].replace(' ', ''))
+
+
+def order_items(dialog):
+    grid = one(children(dialog, 'TAdvStringGrid'), 'A grade de produtos do F7 não foi identificada.')
+    image = capture(grid)
+    edges, start, height, count = separation_grid_geometry(image)
+    header = clean(' '.join(token for row in lines(words(image.crop((0, 0, image.width, start)))) for token in row))
+    if not re.search(r'\bITEM CODIGO CODIGO DE BARRAS REFERENCIA DESCRICAO UN QUANTIDADE\b', header):
+        raise ConsultaIncompleta('A ordem das colunas da grade F7 não foi confirmada.')
+
+    items = []
+    unit_codes = {'UN', 'UND', 'UNID', 'MT', 'MTS', 'M', 'CM', 'MM', 'CX', 'PCT', 'PC', 'PÇ',
+                  'PCA', 'KG', 'G', 'L', 'ML', 'PAR', 'RL', 'KIT', 'PR', 'CJ', 'DZ'}
+    for offset, cells in enumerate(read_cells(image, edges, count, height, start, list(range(7)))):
+        index, sku, barcode, reference, name, unit, qty = cells
+        y = start + offset * height
+
+        def bounds(column):
+            return edges[column] + 1, y + 1, edges[column + 1], y + height
+
+        if not index:
+            index = isolated_cell(image, bounds(0))
+        # Only the positional row counter can use this OCR correction. SKUs and quantities cannot.
+        index = re.sub(r'\s+', '', index).upper().translate(str.maketrans('OIL', '011'))
+        if not index.isdecimal() or int(index) != offset + 1:
+            raise ConsultaIncompleta(f'A sequência da linha {offset + 1} do F7 não foi confirmada.')
+        if unit.upper() not in unit_codes:
+            unit = isolated_cell(image, bounds(5), scale=2).strip()
+        unit = unit.upper() if unit.upper() in unit_codes else ''
+        qty = qty.replace(' ', '')
+        barcode = barcode.replace(' ', '')
+        if (not re.fullmatch(r'[0-9]{3,10}', sku) or not name or
+                not re.fullmatch(r'(?:\d{1,3}(?:\.\d{3})+|\d+),\d+', qty)
+                or decimal_br(qty) <= 0):
+            raise ConsultaIncompleta(f'SKU ou quantidade ilegível na linha {offset + 1} do F7.')
+        gtin = barcode if re.fullmatch(r'(?:[0-9]{8}|[0-9]{12,14})', barcode) else ''
+        items.append(dict(sku=sku, barcode=barcode, gtin=gtin, reference=reference,
+                          name=name, unit=unit, qty=qty.replace('.', '').replace(',', '.')))
+
+    if sum(Decimal(row['qty']) for row in items) != order_quantity_total(dialog, grid):
+        raise ConsultaIncompleta('A soma das linhas visíveis do F7 difere do total do pedido.')
+    return items
+
+
+def check_catalog(main, invoice, orders):
+    import re
+    from collections import defaultdict
+    from collections import Counter
+    counts=Counter(str(r['gtin']).lstrip('0') for o in orders for r in o['items'])
+    matched={g for g,n in counts.items() if g and n==1}
+    pending=[d for d in invoice.findall('{*}det') if (d.findtext('{*}prod/{*}cEAN') or '').lstrip('0') not in matched]
+    if not pending:return [],[],[]
+    def opts(h):
+        values=[]
+        for i in range(min(2000,u.SendMessageW(h,326,0,0))):
+            b=c.create_unicode_buffer(2048)
+            u.SendMessageW(h,328,i,b)
+            values.append(b.value)
+        return values
+    def select(h,value):
+        i=opts(h).index(value)
+        u.SendMessageW(h,334,i,0)
+        u.SendMessageW(u.GetParent(h),273,(1<<16)|(u.GetDlgCtrlID(h)&65535),h)
+    existing=forms('TForm_Produtos')
+    if existing:form=existing[0]
+    else:
+        # Produtos is an owner-drawn submenu in this version. Its associated
+        # Grupos/Marcas options distinguish it from the Padronizados menu.
+        menu=u.GetMenu(main)
+        cad=None
+        for i in range(u.GetMenuItemCount(menu)):
+            b=c.create_unicode_buffer(120);u.GetMenuStringW(menu,i,b,120,1024)
+            if b.value.replace('&','')=='Cadastro':cad=u.GetSubMenu(menu,i)
+        if not cad:raise ConsultaIncompleta('Menu Cadastro indisponível.')
+        for i in range(u.GetMenuItemCount(cad)):
+            sub=u.GetSubMenu(cad,i)
+            if not sub:continue
+            labels=[]
+            for j in range(u.GetMenuItemCount(sub)):
+                b=c.create_unicode_buffer(120);u.GetMenuStringW(sub,j,b,120,1024)
+                labels.append(b.value.replace('&',''))
+            if {'Cadastro...','Marcas...','Subgrupos...'}.issubset(labels):
+                u.PostMessageW(main,273,menu_id(sub,['Cadastro...']),0)
+                break
+        form=wait_form('TForm_Produtos')
+    u.SendMessageW(u.GetParent(form),0x222,form,0)
+    time.sleep(.3)
+    combos=children(form,'TComboBox')
+    field=next(h for h in combos if 'NÚMERO GTIN' in opts(h))
+    mode=next(h for h in combos if 'CONTENDO...' in opts(h))
+    for h in combos:
+        if '(TODOS)' in opts(h):select(h,'(TODOS)')
+    for h in children(form,'TCheckBox'):
+        if 'inativos' in info(h)[1].lower() and not u.SendMessageW(h,240,0,0):
+            u.SendMessageW(h,245,0,0)
+    edit=max(children(form,'TEdit'),key=lambda h:rect(h).right-rect(h).left)
+    grid=min(children(form,'TDBGrid'),key=lambda h:rect(h).top)
+    products={};checked=[];notes=[]
+    from collections import Counter
+    codes=Counter(str(r['gtin']).lstrip('0') for o in orders for r in o['items'])
+    match_codes={p.findtext('{*}prod/{*}cProd') for p in pending}
+    for order in orders:
+        for row in order['items']:
+            if codes[str(row['gtin']).lstrip('0')]<2:
+                continue
+            select(field,'CÓDIGO');select(mode,'IGUAL A...')
+            u.SendMessageW(edit,12,0,row['sku'])
+            u.PostMessageW(edit,256,13,0);u.PostMessageW(edit,258,13,0);u.PostMessageW(edit,257,13,0)
+            time.sleep(.5)
+            for memo in children(form,'TDBMemo'):
+                buf=c.create_unicode_buffer(16000);u.SendMessageW(memo,13,len(buf),buf)
+                first=next(iter(buf.value.strip().splitlines()),'')
+                ref=re.search(r' - ([0-9]{4,14})\s*$',first)
+                if not ref or ref[1] not in match_codes:
+                    continue
+                shown=lines(words(capture(grid).crop((0,0,110,60))))
+                sku_visible=any(t.isdigit() and int(t)==int(row['sku']) for line in shown for t in line)
+                printed=row.get('reference','')
+                # The grid font renders 1/I and 0/O alike. Require the supplier's
+                # full numeric code in the product memo and the matching model.
+                norm=lambda text: clean(text).translate(str.maketrans({'I':'1','O':'0'}))
+                if sku_visible or (len(printed)>=6 and norm(first).startswith(norm(printed))):
+                    row.setdefault('supplier_codes',[]).append(ref[1])
+
+    for detail in pending:
+        p=detail.find('{*}prod')
+        barcode=p.findtext('{*}cEAN') or ''
+        code=p.findtext('{*}cProd') or ''
+        desc=clean(p.findtext('{*}xProd') or '')
+        terms=re.sub(r'\bCTRL\b','CONTROLE',desc).split()
+        terms=[t for t in terms if t not in ('C','S','COM','SEM','FIO','UN','CX') and not t.isdigit()]
+        requests=[('NÚMERO GTIN',barcode),('CÓDIGO DO FORNECEDOR',code),
+                  ('DESCRIÇÃO',' '.join(terms[:4])),('DESCRIÇÃO',' '.join(terms[:2]))]
+        for fieldname,term in dict.fromkeys(requests):
+            if not term:continue
+            select(field,fieldname);select(mode,'CONTENDO...' if fieldname=='DESCRIÇÃO' else 'IGUAL A...')
+            u.SendMessageW(edit,12,0,term)
+            u.PostMessageW(edit,256,13,0);u.PostMessageW(edit,258,13,0);u.PostMessageW(edit,257,13,0)
+            time.sleep(.5)
+            for row in lines(words(capture(grid))):
+                if not row:continue
+                sku=row[0].strip('|>').strip()
+                if not re.fullmatch(r'\d{3,8}',sku):continue
+                normal=sku.zfill(6)
+                exact=barcode.isdigit() and any(v.isdigit() and v.lstrip('0')==barcode.lstrip('0') for v in row[1:])
+                name=' '.join(row[1:]).split(',')[0]
+                if sku and name:
+                    products.setdefault(normal,{'sku':normal,'name':name,'gtin':''})
+                    if exact:products[normal]['gtin']=barcode
+        checked.append(detail.get('nItem'))
+    return list(products.values()),checked,notes
+
+def visible_roots():
+    return {h for h in enum(0) if pid(h) == PROCESS and u.IsWindowVisible(h)}
+
+
+def ready_menu():
+    from sessao_intersig import EstadoSessao, classificar_janelas, integridade_da_sessao, janela_de_login
+
+    roots = visible_roots()
+    classes = {h: info(h)[0] for h in roots}
+    menu = [h for h, klass in classes.items() if klass == 'TForm_Menu']
+    has_login = any(janela_de_login(h, enum, info, u) for h, klass in classes.items()
+                    if klass not in ('TForm_Menu', 'TApplication') and not u.IsIconic(h))
+    state = classificar_janelas([(klass, bool(u.IsIconic(h)), bool(u.IsWindowEnabled(h)))
+                                 for h, klass in classes.items()], has_login)
+    if state != EstadoSessao.PRONTO:
+        raise ConsultaIncompleta(state.value)
+    intersig, leitor = integridade_da_sessao(PROCESS)
+    if intersig is not None and leitor is not None and intersig > leitor:
+        raise PermissaoLeitor(EstadoSessao.PRIVILEGIOS.value)
+    return menu[0]
+
+
+def one(handles, message):
+    if len(handles) != 1:
+        raise ConsultaIncompleta(message)
+    return next(iter(handles))
+
+
+def post(window, message, wparam=0, lparam=0):
+    from sessao_intersig import EstadoSessao
+
+    post_message = c.WinDLL('user32', use_last_error=True).PostMessageW
+    post_message.argtypes = (t.HWND, t.UINT, t.WPARAM, t.LPARAM)
+    c.set_last_error(0)
+    if not post_message(window, message, wparam, lparam):
+        if c.get_last_error() == 5:
+            raise PermissaoLeitor(EstadoSessao.PRIVILEGIOS.value)
+        raise ConsultaIncompleta('O Intersig deixou de responder à consulta.')
+
+
+def control_text(handle):
+    buffer = c.create_unicode_buffer(300)
+    u.SendMessageW(handle, 0x000D, len(buffer), buffer)
+    return buffer.value
+
+
+def choose_radio(form, label):
+    radio = one([h for h in children(form, 'TRadioButton')
+                 if info(h)[1].replace('&', '') == label],
+                f'O filtro {label} não foi identificado no Intersig.')
+    if u.SendMessageW(radio, 0x00F0, 0, 0) != 1:
+        post(radio, 0x00F5)
+        for _ in range(20):
+            time.sleep(.05)
+            if u.SendMessageW(radio, 0x00F0, 0, 0) == 1:
+                break
+        else:
+            raise ConsultaIncompleta(f'O Intersig não confirmou o filtro {label}.')
+
+
+def total_da_lista(snapshot):
+    if not any(re.search(r'\bPEDIDOS TODAS\b', clean(' '.join(row))) for row in snapshot):
+        return None
+    for row in snapshot:
+        footer = ' '.join(row)
+        match = re.search(r'\bQtde\s*[:.]\s*([0-9]+|O)\s*[-–]?\s*Total\b', footer, re.I)
+        if match:
+            count = 0 if match[1].upper() == 'O' else int(match[1])
+            limit = re.search(r'Limite de Registros\s*:\s*(\d+)', footer, re.I)
+            if limit and 0 < int(limit[1]) <= count:
+                raise ConsultaIncompleta('A lista alcançou o limite de registros do Intersig.')
+            return count
+    return None
+
+
+def read_order_list(form, grid, search):
+    """Exige a mesma lista em duas leituras antes de abrir qualquer pedido."""
+    previous = None
+    for _ in range(4):
+        time.sleep(.65)
+        snapshot = lines(words(capture(form)))
+        count = total_da_lista(snapshot)
+        if count is None:
+            previous = None
+            continue
+        entries = []
+        if count:
+            img = capture(grid)
+            borders = [x for x in range(1, img.width - 1) if img.getpixel((x, 2)) == (192, 192, 192)]
+            if len(borders) < 5 or count * 21 + 21 > img.height:
+                raise ConsultaIncompleta('A lista de pedidos excede a página que o app consegue ler.')
+            for index, (branch, number, vendor) in enumerate(read_cells(img, borders, count, 21, 21, [0, 1, 3])):
+                if not number.isascii() or not number.isdecimal() or '/' not in branch or not vendor:
+                    raise ConsultaIncompleta('Alguma linha da lista de pedidos ficou ilegível.')
+                if clean(search) in clean(vendor).split():
+                    entries.append((index, number, branch.split('/', 1)[1].strip()))
+            if len(entries) != count or len({number.lstrip('0') for _, number, _ in entries}) != count:
+                raise ConsultaIncompleta('A lista contém fornecedor ou código que não pôde ser confirmado.')
+        current = (count, entries)
+        if current == previous:
+            return entries
+        previous = current
+    raise ConsultaIncompleta('Não foi possível confirmar a lista. Verifique se a empresa está em TODAS '
+                             'na tela de Pedidos e tente novamente.')
+
+
+def wait_matricial(before, number):
+    """Só devolve uma visualização cujo cabeçalho confirme o número do pedido."""
+    deadline = time.monotonic() + 8
+    window_seen = False
+    while time.monotonic() < deadline:
+        added = visible_roots() - before
+        if added:
+            window_seen = True
+        previews = [handle for handle in added if info(handle)[0] == 'TForm_Rel']
+        if previews:
+            report = one(previews, 'O F3 abriu mais de um relatório. Confira o Intersig.')
+            content = '\n'.join(' '.join(row) for row in lines(words(capture(report))))
+            heading = re.search(r'ORDEM DE COMPRA\s+N[º°Oo.]?\.?\s*(\d+)', content, re.I)
+            if heading:
+                if int(heading[1]) != int(number):
+                    raise ConsultaIncompleta(f'O F3 mostrou outra ordem no lugar do pedido {number}.')
+                return report, content
+        time.sleep(.20)
+    if window_seen:
+        raise ConsultaIncompleta(f'O F3 abriu uma janela, mas a ordem {number} não foi confirmada. '
+                                 'Confira se o Intersig está pedindo confirmação para visualizar.')
+    raise ConsultaIncompleta(f'O relatório do pedido {number} não apareceu após o F3.')
+
+
+def view_order_row(grid, index, shortcut):
+    y = 21 + index * 21 + 10
+    position = y << 16 | 30
+    post(grid, 0x0201, 1, position)
+    post(grid, 0x0202, 0, position)
+    post(grid, 0x0100, shortcut)
+    post(grid, 0x0101, shortcut)
+
+
+def close_order_preview(report, before, number):
+    if report not in visible_roots() - before:
+        return
+    post(report, 0x0010)
+    for _ in range(25):
+        if report not in visible_roots():
+            return
+        time.sleep(.08)
+    raise ConsultaIncompleta(f'Feche a visualização do pedido {number} no Intersig.')
+
+
+def supplier_in_matricial(grid, index, number):
+    from importar_pedidos import supplier_cnpj_from_report
+
+    before = visible_roots()
+    view_order_row(grid, index, 114)
+    report, content = wait_matricial(before, number)
+    try:
+        identity = supplier_cnpj_from_report(content)
+        if not identity:
+            time.sleep(.30)
+            report, content = wait_matricial(before, number)
+            identity = supplier_cnpj_from_report(content)
+        if not identity:
+            raise ConsultaIncompleta(f'O F3 abriu o pedido {number}, mas o campo CPF/CNPJ do '
+                                     'fornecedor no relatório não pôde ser confirmado.')
+        return identity
+    finally:
+        close_order_preview(report, before, number)
+
+
+def close_separation(dialog, before):
+    if not u.IsWindowVisible(dialog):
+        return
+    post(dialog, 0x0010)
+    confirmed = False
+    for _ in range(30):
+        if not u.IsWindowVisible(dialog):
+            return
+        for prompt in visible_roots() - before - {dialog}:
+            if (not confirmed and info(prompt) == ('#32770', 'Cancelar') and
+                    any(info(h)[1] == 'Tem certeza que deseja Sair?' for h in enum(prompt))):
+                button = one([h for h in children(prompt, 'Button') if info(h)[1].replace('&', '') == 'Sim'],
+                             'Confirme a saída da consulta F7 no Intersig.')
+                post(button, 0x00F5)
+                confirmed = True
+        time.sleep(.10)
+    raise ConsultaIncompleta('Feche a consulta F7 com Cancelar para continuar.')
+
+
+def view_order_items(grid, index, number):
+    before = visible_roots()
+    view_order_row(grid, index, 118)
+    deadline = time.monotonic() + 8
+    while time.monotonic() < deadline:
+        dialogs = [h for h in visible_roots() - before if info(h)[0] == 'TForm_SeparPedido']
+        if dialogs:
+            dialog = one(dialogs, 'O F7 abriu mais de uma tela de separação.')
+            identity = re.search(r'(\d+)\s*$', info(dialog)[1])
+            if not identity or int(identity[1]) != int(number):
+                raise ConsultaIncompleta(f'O F7 não confirmou o pedido {number}.')
+            try:
+                return order_items(dialog)
+            finally:
+                close_separation(dialog, before)
+        time.sleep(.15)
+    raise ConsultaIncompleta(f'A consulta F7 do pedido {number} não abriu. Confira os avisos do Intersig.')
+
+
+def query_invoice(invoice):
+    terms = clean(invoice['supplier']).split()
+    if not terms or not invoice['cnpj'] or not invoice['key']:
+        raise ConsultaIncompleta('O XML precisa informar a chave da NF-e e o nome e CNPJ do fornecedor.')
+    search = terms[0]
+    main = ready_menu()
+
+    found = forms('TForm_ORCA_PED_COMPRA')
+    if not found:
+        cmd = menu_id(u.GetMenu(main), ['Compra', 'Orçamentos/Pedidos...'])
+        post(main, 0x0111, cmd)
+        wait_form('TForm_ORCA_PED_COMPRA')
+    form = one(forms('TForm_ORCA_PED_COMPRA'), 'Deixe apenas uma tela de pedidos aberta no Intersig.')
+    choose_radio(form, 'Pedidos')
+    choose_radio(form, 'Razão Social')
+    edits = children(form, 'TEdit')
+    widths = [(rect(h).right - rect(h).left, h) for h in edits if u.IsWindowEnabled(h)]
+    largest = max((width for width, _ in widths), default=0)
+    edit = one([h for width, h in widths if width == largest],
+               'O campo de busca do fornecedor não foi identificado.')
+    if not u.SendMessageW(edit, 0x000C, 0, search) or control_text(edit) != search:
+        raise ConsultaIncompleta('O Intersig não confirmou o preenchimento do campo de busca.')
+    post(edit, 0x0100, 13)
+    post(edit, 0x0101, 13)
+    grid = one(children(form, 'TDBGrid'), 'A grade de pedidos não foi identificada.')
+    entries = read_order_list(form, grid, search)
+    if control_text(edit) != search:
+        raise ConsultaIncompleta('O filtro do fornecedor mudou durante a consulta.')
+    if not entries:
+        raise ConsultaIncompleta(f'Nenhum pedido apareceu em Pedidos para a busca por “{search}”. '
+                                 'O fornecedor pode estar com outro nome no cadastro.')
+
+    orders, notes = [], []
+    complete = True
+    for index, number, branch in entries:
+        if control_text(edit) != search or not u.IsWindowEnabled(main):
+            raise ConsultaIncompleta('A tela do Intersig mudou durante a consulta.')
+        identity = supplier_in_matricial(grid, index, number)
+        if identity != invoice['cnpj']:
+            notes.append(f'Pedido {number} descartado: CNPJ do fornecedor difere da NF-e.')
+            continue
+        order = dict(id=number, branch=branch, supplier_cnpj=identity, items=[])
+        try:
+            order['items'] = view_order_items(grid, index, number)
+        except ConsultaIncompleta as error:
+            complete = False
+            notes.append(f'Pedido {number} · {error}')
+        orders.append(order)
+    if not orders:
+        raise ConsultaIncompleta('Os pedidos encontrados pelo nome têm CNPJ diferente do CNPJ da NF-e.')
+    if not complete:
+        notes.insert(0, 'Pedidos com CNPJ confirmado: ' + ', '.join(order['id'] for order in orders) + '.')
+    return dict(invoice_key=invoice['key'], supplier_cnpj=orders[0]['supplier_cnpj'], orders=orders,
+                branches={'04912543000306': 'FILIAL SC'}, complete=complete, catalog_notes=notes)
+
+if __name__=='__main__':
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    PROCESS=int(sys.argv[1])
+    try:result={'source':query_invoice(json.loads(sys.argv[2]))}
+    except PermissaoLeitor:result={'admin_required':True}
+    except Exception as error:result={'error':str(error) or type(error).__name__}
+    Path(sys.argv[3]).write_text(json.dumps(result, ensure_ascii=False, default=str),encoding='utf-8')
+

@@ -1,0 +1,75 @@
+"""Entrada protegida do leitor. Recebe apenas os campos fiscais da busca."""
+import ctypes as c
+from ctypes import wintypes as w
+import json
+from multiprocessing.connection import Client
+import os
+from pathlib import Path
+import re
+import sys
+import threading
+
+from canal_leitor import limite_resposta, nome_canal, pid_do_canal
+import consultar_intersig as reader
+
+
+def confirmar_vendas(pid):
+    kernel = c.windll.kernel32
+    kernel.OpenProcess.argtypes = (w.DWORD, w.BOOL, w.DWORD)
+    kernel.OpenProcess.restype = w.HANDLE
+    kernel.CloseHandle.argtypes = (w.HANDLE,)
+    kernel.QueryFullProcessImageNameW.argtypes = (w.HANDLE, w.DWORD, w.LPWSTR, c.POINTER(w.DWORD))
+    process = kernel.OpenProcess(0x1000, False, pid)
+    if not process:
+        return False
+    try:
+        path = c.create_unicode_buffer(1024)
+        size = w.DWORD(len(path))
+        return bool(kernel.QueryFullProcessImageNameW(process, 0, path, c.byref(size))
+                    and Path(path.value) == Path(r'C:/Intersig/VENDAS.exe'))
+    finally:
+        kernel.CloseHandle(process)
+
+
+def consulta(request):
+    pid = request['pid']
+    invoice = request['invoice']
+    if (type(pid) is not int or not 0 < pid < 2**32 or not confirmar_vendas(pid)
+            or not re.fullmatch('[0-9]{14}', invoice['cnpj'])
+            or not re.fullmatch('[0-9]{44}', invoice['key'])
+            or not 0 < len(invoice['supplier']) <= 120):
+        raise ValueError('A solicitação da consulta ou a sessão do Intersig é inválida.')
+    reader.PROCESS = pid
+    return reader.query_invoice(invoice)
+
+
+def main(identifier, parent_pid):
+    with Client(nome_canal(identifier), family='AF_PIPE') as connection:
+        if pid_do_canal(connection, 'Server') != parent_pid:
+            return
+        try:
+            request = json.loads(connection.recv_bytes(4096))
+        except (OSError, ValueError, EOFError):
+            return
+
+        def monitorar():
+            # A consulta só existe enquanto o app mantém o canal aberto.
+            try:
+                connection.recv_bytes(1)
+            except (OSError, EOFError):
+                pass
+            os._exit(0)
+
+        threading.Thread(target=monitorar, daemon=True).start()
+        try:
+            response = {'source': consulta(request)}
+        except Exception as error:
+            response = {'error': str(error) or type(error).__name__}
+        data = json.dumps(response, ensure_ascii=True, default=str).encode('ascii')
+        if len(data) > limite_resposta:
+            data = b'{"error":"A resposta do Intersig excedeu o limite do leitor."}'
+        connection.send_bytes(data)
+
+
+if __name__ == '__main__':
+    main(sys.argv[1], int(sys.argv[2]))

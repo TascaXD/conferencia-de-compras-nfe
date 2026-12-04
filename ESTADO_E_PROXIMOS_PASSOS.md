@@ -1,0 +1,80 @@
+# Conferência de Compras no Intersig
+
+## Primeira versão automática
+
+1. A pessoa seleciona o XML da NF-e e o app extrai emitente, destinatário, itens, quantidade e unidade.
+2. O leitor identifica a sessão do Intersig e abre **Compra → Orçamentos/Pedidos → Pedidos**. A busca considera todas as empresas, pois um pedido pode estar na Matriz, no Corporativo, na Filial SC ou em `TODAS`.
+3. Localiza os pedidos candidatos pela razão social ou fantasia. Nome parecido e valor próximo ajudam na busca. O vínculo exige CNPJ do fornecedor confirmado no ERP e evidência nos itens. Usar o **F3 / Visualizar (Matricial)** para ler o relatório de cada candidato. Nessa visualização o CNPJ pode aparecer com o rótulo **CPF**.
+4. Consulta os itens pelo F7 após confirmar o CNPJ no F3. Lê a coluna Quantidade e cruza a soma com o total do pedido. Fecha a consulta sem salvar e entrega um resumo por pedido. Os detalhes ficam disponíveis para revisão. O app dá as orientações e a equipe faz os ajustes, a separação e a entrada no ERP.
+
+**Orçamentos ficam para uma etapa futura.** A ausência de correspondência em Pedidos vira uma pendência visível. Consultar o cadastro de Produtos para localizar compras sem nome correspondente pode ser acrescentado depois da busca principal.
+
+## O que o resumo precisa dizer
+
+- Se parte do pedido ficou de fora da nota, mostrar **SKU e quantidade a deixar em aberto**, desde que a captura esteja completa e o vínculo e a unidade sejam confiáveis. A equipe decide se duplica o pedido para manter o saldo aberto.
+- Se chegou um item sem pedido identificado, mostrar a descrição, a quantidade e o **SKU confirmado**, quando houver. Nesta versão, a tela apenas informa a falta de vínculo. Encaminhamento à compradora e consulta ou alteração de cadastro ficam para outra etapa.
+- Se o pedido estiver na Matriz ou no Corporativo e a nota for para SC, indicar a filial a revisar. **Filial SC** e **TODAS** atendem o fluxo da Filial SC.
+- Se a unidade diferir ou faltar, mostrar as unidades e quantidades de cada lado, por exemplo **NF-e 300 MT | Intersig 15 PCT**. Suspender o cálculo do saldo nessa linha. Conversões precisam de uma fonte explícita.
+- Se o mesmo SKU estiver em dois pedidos, mostrar os candidatos e pedir confirmação quando faltar evidência para escolher. O **xPed** do XML fica informativo. Uma nota pode cobrir vários pedidos.
+- Usar **Quantidade** do pedido. Quantidade faturada, separada e a separar servem ao processo físico. Preservar zeros à esquerda. Validar GTIN e distinguir código de fornecedor, SKU e referência. Semelhança de descrição ajuda a encontrar candidatos. Se a captura ou a identidade estiver pendente, suspender os saldos afetados.
+
+## Resumo exibido no app
+
+A interface mostra somente pedidos com pelo menos um SKU da NF-e vinculado. Cada pedido mostra as quantidades conferidas ou ações como ajustar quantidade, deixar saldo em aberto e ajustar filial. Unidade divergente ou ausente aparece com os dois valores lado a lado. Compare a quantidade da nota com a quantidade do pedido. Itens sem pedido ficam em uma seção própria com a indicação de que não foram localizados nos pedidos consultados. A tela distingue ausência de pedidos da ausência de vínculo com os itens da nota.
+
+O teste ao vivo da NF-e 913636 exibiu apenas os dois adaptadores na seção de itens sem pedido confirmado. O pedido do switch ficou fora do resumo.
+
+## O que foi confirmado ao vivo
+
+| Teste | Resultado |
+| --- | --- |
+| Abrir Produtos e buscar SKU | **Cadastro → Produtos → Cadastro** abriu atrás de outra janela. A busca pelo SKU **3886** retornou conector Furukawa, referência **35050206**, confirmado pelos controles do ERP. |
+| Abrir Compras e procurar Klint | A consulta foi executada em **Pedidos** e **Orçamentos** com outra janela em foco. Pedidos retornou zero com esse filtro. Orçamentos encontrou o **97175** no Corporativo. |
+| F3 no orçamento de teste 97175 | Abriu a visualização matricial em segundo plano. O relatório mostrou CNPJ do fornecedor, filial, SKU **43463** e quantidade **15**. O CNPJ do relatório termina em **0010-90** e o da NF-e **28652** em **0009-57**. O mesmo nome trouxe um estabelecimento diferente. |
+| Orçamento em Alterar | Abriu **97175** com outra janela em foco. Foi possível ler SKU **43463**, referência **17716004** e quantidade **15**. A NF-e tem a mesma referência e **300 MT**. A unidade do orçamento não foi confirmada. **Esc → Sim** na pergunta explícita de sair sem gravar fechou a edição e retornou à lista. Bloqueio entre dois usuários ainda não foi testado. |
+| Intersig minimizado | O Windows ainda identificou o processo, mas a janela do menu e a tela de compras ficaram indisponíveis. Com a janela restaurada atrás do chat, as consultas voltaram a funcionar. |
+
+Os testes ao vivo usaram comandos locais pontuais autorizados pelo Windows, direcionados aos controles do Intersig. O **Computer Use** detectou o processo elevado, mas não disponibilizou sua janela. O executor comum roda com nível de integridade diferente. Captura direta da grade com o leitor comum falhou em um teste, e a confirmação pelos controles funcionou. A primeira consulta da NF-e 28652 confirmou o bloqueio entre o leitor comum e o Intersig elevado. A instalação do leitor autorizado resolveu esse bloqueio no teste da seção abaixo.
+
+## Onde continuar no código
+
+- [Abrir Conferencia.cmd](<Abrir Conferencia.cmd>) é o lançador do atalho da Área de Trabalho. [conferencia.py](conferencia.py) contém a interface, a leitura da NF-e, a comparação e o relatório.
+- [importar_pedidos.py](importar_pedidos.py) lê exportações TXT e JSON. A importação manual continua disponível pela linha de comando para diagnóstico e regressão. A tela aceita apenas o XML e consulta Pedidos automaticamente.
+- [consultar_intersig.py](consultar_intersig.py) contém o leitor visual acionado pelo app. A consulta abre Pedidos, busca pelo primeiro termo da razão social, confirma CNPJ no F3 e lê a parte visível da ordem. A leitura só aceita uma página confirmada. Valide a ordem correspondente, o fluxo F3 com OK e uma fonte de unidade e identificadores antes de dar a consulta como concluída. [sondar_intersig_segundo_plano.py](sondar_intersig_segundo_plano.py) só tenta ler uma grade de compras já aberta.
+- [verificar_conferencia.py](verificar_conferencia.py) exercita a mesma lógica da interface com dados sintéticos e um piloto ACCO opcional. A captura [pedidos-acco-piloto.json](pedidos-acco-piloto.json) serve para regressão, com o XML da NF-e **1634498** fornecido localmente. Execute `& '.\Verificar Conferencia.cmd' --xml-acco 'CAMINHO_DO_XML'` a partir da pasta do projeto.
+- Separe a detecção de sessão e de telas, a navegação, a captura, a validação e as regras de conferência. O leitor de tela e as exportações devem entregar os mesmos campos com origem e indicação de completude. O motor de comparação deve continuar testável sem Intersig.
+
+## Leitor autorizado no Windows
+
+- O app tenta a consulta no modo normal. Se o Windows identificar que o Intersig está elevado, solicita autorização apenas para o leitor. A confirmação vale para aquela consulta. Se o Intersig estiver fechado, minimizado ou bloqueado por outro motivo, o app mostra o aviso correspondente.
+- [autorizacao_leitor.py](autorizacao_leitor.py) abre o leitor pelo consentimento do Windows e troca dados por um canal local. [leitor_autorizado.py](leitor_autorizado.py) confirma o executável do ERP e recebe somente PID, chave, nome e CNPJ para consultar **Pedidos**. A leitura do XML, a comparação e o relatório rodam no app em modo normal. O OCR trabalha em memória.
+- A versão em uso fica em C:/Program Files/ConferenciaComprasLeitor-v4. Administradores e Sistema podem escrever na pasta. Usuários comuns têm somente leitura e execução. A pasta do projeto continua sendo a fonte editável.
+- [preparar_leitor.py](preparar_leitor.py) monta o pacote. [Instalar Leitor.ps1](<Instalar Leitor.ps1>) prepara o ZIP em modo normal e solicita consentimento para instalar a cópia verificada. Ao publicar uma atualização do leitor, use a mesma pasta versionada no instalador e na função leitor_instalado. Abra o app pelo atalho e valide a busca ao vivo após instalar.
+- O teste pela interface selecionou a NF-e **28652**, autorizou o leitor e pesquisou **KLINT** em **Pedidos**. A lista retornou **0** para esse filtro. O teste também confirmou o tratamento do cancelamento da autorização. A ausência de resultado não confirma que inexiste um pedido com outro nome cadastrado.
+
+## Retomada e teste com pedido real
+
+- **Continuar** mantém a NF-e validada na memória. Depois de corrigir o estado do Intersig ou cancelar, o botão reinicia a busca com os dados da mesma nota. **Selecionar XML** troca a nota.
+- O app indica que está iniciando o leitor e troca o texto para **Buscando pedidos no Intersig** após confirmar a conexão. O aviso de autorização é dado pela janela do próprio Windows quando necessária.
+- A NF-e **913636**, da Fagundez, chegou ao pedido **97185** pela aba Pedidos. O leitor reconheceu a janela do F3 e confirmou o CNPJ no campo **CPF** do fornecedor, mesmo com espaços introduzidos pelo OCR. O F3 identificou o fornecedor. A grade do F7 confirmou uma linha com SKU 036855, GTIN 7898544553761 e 50 UND. O pedido da Matriz contém um switch. A nota contém 20 adaptadores USB Archer T3U Mini e 2 adaptadores PCI Express Archer T2E. O app identificou os dois itens sem vínculo e suspendeu recomendações de saldo.
+
+## Pendências em ordem de trabalho
+
+1. **Teste principal.** Usar uma NF-e com ao menos um pedido real aprovado correspondente. Localizar o número em **Pedidos**, confirmar CNPJ e filial por F3 e ler o conjunto completo de itens, inclusive quando houver mais de uma página. O piloto ACCO verifica o motor offline. O orçamento Klint verifica a navegação e a detecção de divergências. A consulta de uma compra correspondente do início ao fim ainda não foi demonstrada.
+2. **Detalhes de Pedidos.** O F3 confirma o fornecedor e o F7 lê a grade de itens. O teste da Fagundez cobriu uma linha. Valide pedidos com várias linhas, unidades infrequentes, paginação e layouts diferentes. A confirmação de SKU e quantidade usa a sequência visível e a soma do pedido. O F7 é consultado sem bipar série, selecionar setor, separar itens ou gravar.
+3. **Integração.** A autorização do leitor já funciona pelo botão **Selecionar XML**. O fluxo ao vivo já confirmou a divergência da Fagundez. Ainda falta uma NF-e com itens que correspondam a um pedido aprovado, para validar vínculo, quantidades e filial de ponta a ponta.
+4. **Avisos da sessão.** [sessao_intersig.py](sessao_intersig.py) separa o diagnóstico da leitura dos pedidos. A consulta distingue sessão fechada, janela minimizada, login reconhecido, aviso bloqueante, tela desconhecida e diferença de privilégios. O bloqueio foi confirmado ao vivo, com o menu visível e restaurado, o Intersig em integridade alta e o leitor em integridade média. O login ainda requer validação no ERP.
+5. **Melhorias para depois.** Orçamentos como busca complementar com status próprio, busca pelo cadastro quando o nome do fornecedor divergir, leitura com outras resoluções e DPI, OCR incompleto, paginação e teste de bloqueio entre usuários. Na leitura de itens, aceitar códigos internos curtos e campo de referência em branco. Tratar exportações do pedido como fonte de apoio e manter a revisão explícita de identidade e unidade.
+
+A operação física segue no ERP. A equipe ajusta pedidos pelo fluxo de estorno para Orçamentos e aprovação via F9, separa via F7, confere séries e usa o setor **469 – ENTRADAS SC** quando aplicável. O app termina no relatório de conferência.
+
+
+## Última verificação
+
+- **Offline:** 14 testes passaram, incluindo a NF-e real **1634498** com a captura piloto ACCO. O caso de referência tem 31 itens, 30 vínculos, dois avisos de filial e saldos suspensos enquanto resta um item sem vínculo.
+- **Ao vivo:** a busca em **Pedidos → TODAS → Razão Social → ACCO** preservou o foco e mostrou **0 resultados** nas duas leituras. Nenhum dos quatro pedidos históricos do piloto apareceu na grade com esse filtro. A causa não foi estabelecida. Use outra NF-e com pedido aprovado e visível na lista para validar a etapa ao vivo de ponta a ponta.
+
+
+## Histórico local com Git
+
+A raiz do repositório é a pasta do app. Registre um commit após validar cada etapa. Use `git log --oneline` para localizar versões e `git revert COMMIT` para desfazer uma alteração já registrada, mantendo o histórico. Notas fiscais e capturas de pedidos ficam fora do Git. A captura local do piloto ACCO continua disponível nesta instalação. A versão do leitor em Arquivos de Programas é instalada separadamente. Para voltar uma alteração no leitor, verifique se a pasta indicada por `leitor_instalado` corresponde à versão de destino.

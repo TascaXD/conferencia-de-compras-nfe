@@ -1,0 +1,121 @@
+"""Importação de ordens de compra exportadas do Intersig."""
+import json
+import re
+from decimal import Decimal
+
+
+def cnpj(value):
+    text = re.sub(r'[./\s-]', '', str(value or ''))
+    return text if re.fullmatch(r'[0-9]{14}', text) else ''
+
+
+def read_order(path):
+    data = path.read_bytes()
+    encoding = 'utf-16' if data.startswith((b'\xff\xfe', b'\xfe\xff')) else 'utf-8-sig'
+    try:
+        content = data.decode(encoding)
+    except UnicodeDecodeError:
+        content = data.decode('cp1252')
+    return parse_order_text(content, path.name)
+
+
+def supplier_cnpj_from_report(content):
+    """Lê o CNPJ no bloco do fornecedor da ordem, com espaços produzidos pelo OCR."""
+    supplier_start = re.search(r'^[ \t]*(?:Cliente|Fornecedor)[ \t]*:', content, re.M | re.I)
+    if supplier_start is None:
+        return ''
+    supplier = content[supplier_start.end():]
+    after_supplier = re.search(r'^[ \t]*(?:Telefones?|Vendedor|Produto)\b', supplier, re.M | re.I)
+    if after_supplier:
+        supplier = supplier[:after_supplier.start()]
+    labels = re.findall(r'^[ \t]*(?:CPF(?:[ \t]*/[ \t]*CNPJ)?|CNPJ)[ \t]*:[ \t]*([^\r\n]*)',
+                        supplier, re.M | re.I)
+    if len(labels) != 1:
+        return ''
+    value = re.match(
+        r'([0-9]{2}[ \t]*\.[ \t]*[0-9]{3}[ \t]*\.[ \t]*[0-9]{3}'
+        r'[ \t]*/[ \t]*[0-9]{4}[ \t]*-[ \t]*[0-9]{2}|[0-9]{14})(?![0-9./-])',
+        labels[0])
+    return cnpj(value[1]) if value else ''
+
+
+def parse_order_text(content, origin):
+    heading = re.search(r'ORDEM DE COMPRA\s+N[º°Oo.]?\.?\s*(\d+)', content, re.I)
+    supplier = supplier_cnpj_from_report(content)
+    if not heading or not supplier:
+        raise ValueError(f'{origin} não contém número da ordem e CNPJ do fornecedor.')
+    after_heading = content[heading.end():].splitlines()
+    branch_line = next((line.strip() for line in after_heading[1:5] if line.strip()), '')
+    branch = branch_line.rsplit('/', 1)[1].strip() if '/' in branch_line else ''
+    section = re.search(r'^\s*Produto[ \t]+Qtde\..*?$([\s\S]*?)(?=^\s*Servi)', content, re.M | re.I)
+    if not section:
+        raise ValueError(f'{origin} não contém a grade de produtos reconhecida.')
+    number = r'(?:\d{1,3}(?:\.\d{3})+|\d+),\d+'
+    pattern = re.compile(rf'^\s*(\d+)\s+(\d+)\s*/\s*(.+?)\s+({number})\s+({number})\s+({number})\s+.*$')
+    rows = []
+    total = Decimal(0)
+    printed_total = None
+    for line in section[1].splitlines():
+        if re.fullmatch(rf'\s*{number}\s*', line):
+            printed_total = Decimal(line.strip().replace('.', '').replace(',', '.'))
+            continue
+        if not re.match(r'^\s*\d+\s+', line):
+            continue
+        match = pattern.fullmatch(line)
+        if not match or int(match[1]) != len(rows) + 1:
+            raise ValueError(f'{origin} tem uma linha de produto ilegível ou fora de sequência.')
+        _, sku, name, qty, _, subtotal = match.groups()
+        total += Decimal(subtotal.replace('.', '').replace(',', '.'))
+        rows.append(dict(sku=sku, name=name.strip(), qty=Decimal(qty.replace('.', '').replace(',', '.')),
+                         unit='', gtin=''))
+    if printed_total is None or total != printed_total:
+        raise ValueError(f'{origin} tem subtotal ausente ou divergente da soma dos itens.')
+    if not rows:
+        raise ValueError(f'{origin} não contém itens de pedido reconhecidos.')
+    return dict(id=heading[1], branch=branch, items=rows, supplier_cnpj=supplier, origin=origin)
+
+
+def import_orders(paths, invoice):
+    orders = []
+    branches = {}
+    notes = []
+    products = []
+    checked = []
+    complete = True
+    verified_identity = None
+    for path in paths:
+        if path.suffix.lower() == '.txt':
+            order = read_order(path)
+            incoming = [order]
+            identity = order['supplier_cnpj']
+            notes.append(f"{path.name} · pedido {order['id']}. O TXT traz SKU e quantidade, mas não traz unidade nem GTIN.")
+        elif path.suffix.lower() == '.json':
+            source = json.loads(path.read_text(encoding='utf-8-sig'), parse_float=Decimal)
+            key = source.get('invoice_key')
+            if key and key != invoice['key']:
+                raise ValueError(f'{path.name} pertence a outra NF-e.')
+            if not key and source.get('kind') != 'order_export':
+                raise ValueError(f'{path.name} precisa ter a chave da NF-e ou ser identificado como exportação avulsa.')
+            identity = cnpj(source.get('supplier_cnpj'))
+            incoming = source['orders']
+            for key, branch in source.get('branches', {}).items():
+                if key in branches and branches[key] != branch:
+                    raise ValueError('As exportações divergem sobre a filial destinatária.')
+                branches[key] = branch
+            notes.extend(source.get('catalog_notes', []))
+            products.extend(source.get('products', []))
+            if source.get('invoice_key'):
+                checked.extend(source.get('catalog_checked', []))
+            complete = complete and source.get('complete') is True
+        else:
+            raise ValueError(f'{path.name} deve ser TXT de ordem de compra ou JSON de pedidos.')
+        if not identity or identity != cnpj(invoice['cnpj']):
+            raise ValueError(f'O CNPJ do fornecedor em {path.name} difere do CNPJ da NF-e.')
+        verified_identity = identity
+        orders.extend(incoming)
+    if not orders:
+        raise ValueError('Nenhum pedido foi incluído na seleção.')
+    return dict(kind='selection', invoice_key=invoice['key'], supplier_cnpj=verified_identity,
+                complete=complete, orders=orders, branches=branches, products=products,
+                catalog_notes=notes, catalog_checked=checked)
+

@@ -1,0 +1,273 @@
+"""Verificação local do Conferência de Compras usando pedidos sintéticos."""
+import argparse
+from decimal import Decimal
+from io import StringIO
+from pathlib import Path
+import unittest
+
+from conferencia import evaluate, failure_report, read_invoice, report, summary_report
+from importar_pedidos import import_orders, supplier_cnpj_from_report
+from sessao_intersig import EstadoSessao, classificar_janelas
+
+
+def gtin_with_check_digit(body):
+    total = sum(int(digit) * (3 if index % 2 == 0 else 1)
+                for index, digit in enumerate(reversed(body)))
+    return body + str((-total) % 10)
+
+
+GTIN = gtin_with_check_digit('200123456789')
+OTHER_GTIN = gtin_with_check_digit('200123456788')
+INVALID_GTIN = GTIN[:-1] + str((int(GTIN[-1]) + 1) % 10)
+
+
+class ConferenciaTests(unittest.TestCase):
+    def setUp(self):
+        self.invoice = {
+            'key': 'teste', 'number': '1', 'cnpj': '00000000000001', 'recipient': 'filial',
+            'items': [dict(line='1', code='REF', name='Produto de teste', gtin=GTIN,
+                           qty=Decimal(7), unit='UN', order='')],
+        }
+        self.row = dict(sku='000001', name='Produto de teste', gtin=GTIN, qty='10', unit='UN')
+        self.order = dict(id='10', branch='Filial', items=[self.row])
+        self.source = dict(invoice_key='teste', supplier_cnpj=self.invoice['cnpj'], complete=True,
+                           branches={'filial': 'Filial'}, orders=[self.order])
+
+    @property
+    def item(self):
+        return self.invoice['items'][0]
+
+    def evaluate(self, choices=None):
+        return evaluate(self.invoice, self.source, choices)
+
+    def display(self, choices=None):
+        return '\n'.join(line for _, line in report(self.invoice, self.source, choices))
+
+    def summary(self):
+        return '\\n'.join(line for _, line in summary_report(self.invoice, self.source))
+
+    def test_resumo_mostra_so_pedido_com_itens_da_nota(self):
+        self.source['orders'].append(dict(id='20', branch='Filial', items=[
+            dict(sku='000002', name='Outro produto', gtin=OTHER_GTIN, qty='3', unit='UN')]))
+        self.order['branch'] = 'Matriz'
+        self.item['qty'] = Decimal(12)
+        rendered = self.summary()
+        self.assertIn('Pedido 10', rendered)
+        self.assertNotIn('Pedido 20', rendered)
+        self.assertIn('Ajustar filial · Matriz → Filial', rendered)
+        self.assertIn('SKU 000001 de 10 para 12 UN', rendered)
+
+    def test_resumo_separa_saldo_em_aberto_e_quantidade_correta(self):
+        self.assertIn('Deixar em aberto · 3 UN do SKU 000001', self.summary())
+        self.item['qty'] = Decimal(10)
+        self.assertIn('Quantidades conferem.', self.summary())
+
+    def test_resumo_distingue_nenhum_pedido_de_pedido_sem_vinculo(self):
+        self.row['gtin'] = OTHER_GTIN
+        self.item['name'] = 'Adaptador USB'
+        self.assertIn('Nenhum pedido com itens da NF-e', self.summary())
+        self.assertIn('7 UN · Adaptador USB · Item não localizado nos pedidos consultados', self.summary())
+        self.assertNotIn('compradora', self.summary())
+        self.assertNotIn('Pedido 10', self.summary())
+        self.source['orders'] = []
+        self.assertIn('Nenhum pedido encontrado', self.summary())
+        error = ValueError('Nenhum pedido apareceu em Pedidos para a busca.')
+        self.assertIn(('heading', 'Nenhum pedido encontrado para esta NF-e'),
+                      failure_report(self.invoice, error))
+
+    def test_resumo_sinaliza_sku_extra_sem_atribuir_pedido(self):
+        self.source['products'] = [dict(sku='000009', name='Produto extra', gtin=OTHER_GTIN)]
+        self.invoice['items'].append(dict(self.item, line='2', name='Produto extra', gtin=OTHER_GTIN))
+        rendered = self.summary()
+        self.assertIn('SKU 000009 · Item não localizado nos pedidos consultados', rendered)
+        self.assertNotIn('compradora', rendered)
+        self.assertNotIn('Adicionar ao pedido 10', rendered)
+
+    def test_resumo_preserva_pedido_com_unidade_divergente(self):
+        self.item['unit'] = 'MT'
+        self.row['unit'] = 'PCT'
+        rendered = self.summary()
+        self.assertIn('Pedido 10', rendered)
+        self.assertIn('NF-e 7 MT · Pedido 10 PCT', rendered)
+        self.assertNotIn('Ajustar quantidade', rendered)
+        self.assertNotIn('Quantidades conferem', rendered)
+
+    def test_resumo_suspende_saldo_com_linhas_repetidas_diferentes(self):
+        self.item['qty'] = Decimal(10)
+        self.order['items'].extend([
+            dict(sku='000006', name='Outro produto', gtin=OTHER_GTIN, qty='3', unit='UN'),
+            dict(sku='000006', name='Outro produto', gtin=OTHER_GTIN, qty='1', unit='CX'),
+        ])
+        self.assertIn('Revisar linhas diferentes no pedido · SKU 000006', self.summary())
+        self.assertNotIn('Quantidades conferem', self.summary())
+
+    def test_captura_incompleta(self):
+        self.source['complete'] = False
+        rows, actions, _, _ = self.evaluate()
+        self.assertEqual(rows[0][2], 'Consulta incompleta')
+        self.assertFalse(actions)
+
+    def test_relatorio_incompleto_explica_o_campo_que_falhou(self):
+        self.source['complete'] = False
+        self.source['catalog_notes'] = ['Pedido 10 com CNPJ confirmado. Grade de produtos ilegível.']
+        rendered = self.display()
+        self.assertIn('CNPJ confirmado. Grade de produtos ilegível.', rendered)
+        self.assertNotIn('Confirme a origem', rendered)
+
+    def test_pedido_do_fornecedor_com_produto_diferente(self):
+        self.item['name'] = 'Adaptador USB'
+        self.row.update(name='Switch Ethernet', gtin=OTHER_GTIN, qty='50', unit='UND')
+        rendered = self.display()
+        self.assertIn('Sem vínculo confirmado', rendered)
+        self.assertIn('50 UND · SKU 000001 · Switch Ethernet', rendered)
+        self.assertIn('Item não localizado nos pedidos consultados', rendered)
+        self.assertFalse(self.evaluate()[1])
+
+    def test_fornecedor_divergente(self):
+        self.source['supplier_cnpj'] = '99999999999999'
+        with self.assertRaisesRegex(ValueError, 'CNPJ'):
+            self.evaluate()
+
+    def test_saldo_de_tres_unidades(self):
+        self.assertEqual(self.evaluate()[1][0][:4], ('Deixar em aberto', '10', '000001', '3 UN'))
+
+    def test_xped_externo(self):
+        self.item['order'] = '111'
+        self.assertEqual(self.evaluate()[0][0][2], 'Vinculado ao pedido 10')
+        self.assertIn('xPed) · 111', self.display())
+
+    def test_mesmo_sku_em_pedidos_distintos(self):
+        self.item['order'] = '20'
+        self.source['orders'].append(dict(id='20', branch='Filial', items=[self.row.copy()]))
+        self.assertEqual(self.evaluate()[0][0][2], 'Verificar pedido')
+        self.assertIn('SKUs que aparecem em mais de um pedido', self.summary())
+        self.assertEqual(self.evaluate({'1': ('10', '000001')})[0][0][2], 'Vinculado ao pedido 10')
+
+    def test_linhas_equivalentes_somadas_no_mesmo_pedido(self):
+        self.row['qty'] = '2'
+        self.order['items'].append(dict(self.row, qty='3', unit='UND'))
+        choices = {'1': ('10', '000001')}
+        self.item['qty'] = Decimal(5)
+        for selected in (None, choices):
+            rows, actions, _, _ = self.evaluate(selected)
+            self.assertEqual(rows[0][2], 'Vinculado ao pedido 10')
+            self.assertFalse(actions)
+            self.assertIn('2 linhas equivalentes somadas', self.display(selected))
+        self.item['qty'] = Decimal(4)
+        self.assertEqual([a[:4] for a in self.evaluate(choices)[1]],
+                         [('Deixar em aberto', '10', '000001', '1 UN')])
+
+    def test_linhas_nao_equivalentes_justificam_pendencia(self):
+        self.order['items'].append(dict(self.row, qty='3', unit='CX'))
+        choices = {'1': ('10', '000001')}
+        rows, actions, _, _ = self.evaluate(choices)
+        self.assertEqual(rows[0][2], 'Linhas do pedido não equivalentes')
+        self.assertFalse(actions)
+        self.assertIn('unidades ou dados de produto diferentes', self.display(choices))
+
+    def test_gtin_invalido_com_codigo_do_fornecedor(self):
+        self.item.update(gtin=INVALID_GTIN, qty=Decimal(10))
+        self.row['supplier_codes'] = ['REF']
+        self.assertEqual(self.evaluate()[0][0][2], 'Vinculado ao pedido 10')
+        self.assertIn('código do fornecedor', self.display())
+        self.assertIn('GTIN inválido na NF-e', self.display())
+        self.assertIn('Conferência com ressalva', self.display())
+        self.assertNotIn('Quantidades conferidas', self.display())
+
+    def test_gtin_ausente_nao_aparece_como_invalido(self):
+        self.row['supplier_codes'] = ['REF']
+        for value in ('', 'SEM GTIN'):
+            with self.subTest(value=value):
+                self.item.update(gtin=value, qty=Decimal(10))
+                self.assertIn('Quantidades conferidas', self.display())
+                self.assertNotIn('GTIN inválido', self.display())
+
+    def test_gtin_do_catalogo_no_relatorio(self):
+        self.source['products'] = [dict(sku=self.row['sku'], name=self.row['name'], gtin=GTIN)]
+        self.row['gtin'] = ''
+        self.assertIn('GTIN do catálogo', self.display())
+        self.assertNotIn('código do fornecedor', self.display())
+
+    def test_gtin_do_pedido_e_codigo_combinados(self):
+        self.row['supplier_codes'] = ['REF']
+        self.assertIn('GTIN do pedido + código do fornecedor', self.display())
+        self.assertIn('revisão manual', self.display({'1': ('10', '000001')}))
+
+    def test_gtin_valido_conflitante(self):
+        self.row.update(gtin=OTHER_GTIN, supplier_codes=['REF'])
+        rows, actions, _, _ = self.evaluate()
+        self.assertEqual(rows[0][2], 'GTIN conflitante')
+        self.assertFalse(actions)
+
+    def test_item_sem_identificacao_suspende_saldo(self):
+        self.invoice['items'].append(dict(self.item, line='2', name='Indeterminado', gtin='', code='X'))
+        self.assertFalse(self.evaluate()[1])
+        self.assertIn('Saldo pendente', self.display())
+
+
+class SessaoTests(unittest.TestCase):
+    def test_reconhece_janela_minimizada_sem_menu_visivel(self):
+        self.assertEqual(classificar_janelas([('TApplication', True, True)], False),
+                         EstadoSessao.MINIMIZADO)
+
+    def test_reconhece_login_e_tela_desconhecida_separadamente(self):
+        windows = [('TForm_Desconhecido', False, True)]
+        self.assertEqual(classificar_janelas(windows, True), EstadoSessao.LOGIN)
+        self.assertEqual(classificar_janelas(windows, False), EstadoSessao.DESCONHECIDO)
+
+    def test_distingue_menu_pronto_de_aviso_bloqueante(self):
+        menu = ('TForm_Menu', False, True)
+        self.assertEqual(classificar_janelas([menu], False), EstadoSessao.PRONTO)
+        self.assertEqual(classificar_janelas([menu, ('#32770', False, True)], False),
+                         EstadoSessao.BLOQUEADO)
+
+
+class RelatorioCompraTests(unittest.TestCase):
+    def test_cnpj_do_fornecedor_com_espacos_do_ocr(self):
+        report = (
+            'Empresa compradora\nCNPJ: 11.111.111/1111-11\n'
+            'Cliente : 01234 / Fornecedor fictício\n'
+            'CPF: 12 . 345. 678/0001-90 RG: 99.999.999-9\n'
+            'Telefones: (99) 9999-9999'
+        )
+        self.assertEqual(supplier_cnpj_from_report(report), '12345678000190')
+
+    def test_cnpj_da_empresa_nao_substitui_o_do_fornecedor(self):
+        report = ('CNPJ: 11.111.111/1111-11\nCliente: 01234 / Fornecedor fictício\n'
+                  'CPF: 12.345.678/0001-9\nVendedor: COMPRAS')
+        self.assertEqual(supplier_cnpj_from_report(report), '')
+
+
+PILOT_XML = None
+
+
+class PilotoTests(unittest.TestCase):
+    def test_acco_opcional(self):
+        pilot_orders = Path(__file__).with_name('pedidos-acco-piloto.json')
+        if PILOT_XML is None or not PILOT_XML.is_file() or not pilot_orders.is_file():
+            self.skipTest('piloto ACCO não executado: XML ou captura local dos pedidos indisponível')
+        invoice = read_invoice(PILOT_XML)
+        source = import_orders([pilot_orders], invoice)
+        rows, actions, notes, _ = evaluate(invoice, source)
+        self.assertEqual(len(rows), 31)
+        self.assertEqual(sum(r[2].startswith('Vinculado') for r in rows), 30)
+        self.assertEqual([a[0] for a in actions], ['Corrigir filial', 'Corrigir filial'])
+        self.assertTrue(any('Saldos suspensos' in note for note in notes))
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--xml-acco', type=Path, help='XML opcional da NF-e 1634498')
+    PILOT_XML = parser.parse_args().xml_acco
+    suite = unittest.defaultTestLoader.loadTestsFromModule(__import__('__main__'))
+    details = StringIO()
+    result = unittest.TextTestRunner(stream=details).run(suite)
+    skipped = len(result.skipped)
+    print(f'{result.testsRun - skipped - len(result.failures) - len(result.errors)} passaram · '
+          f'{skipped} não executado(s) · {len(result.failures) + len(result.errors)} falharam')
+    for _, reason in result.skipped:
+        print(reason)
+    if not result.wasSuccessful():
+        print(details.getvalue().rstrip())
+    raise SystemExit(0 if result.wasSuccessful() else 1)
+

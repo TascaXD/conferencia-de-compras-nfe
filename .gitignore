@@ -1,0 +1,23 @@
+# Cache e saídas locais
+__pycache__/
+*.pyc
+*.pyo
+.venv/
+build/
+dist/
+*.log
+
+# Documentos fiscais, exportações e capturas do Intersig
+*.xml
+*.pdf
+pedidos-*.json
+captura*.json
+resultado*.json
+
+# Credenciais e configuração local
+.env
+.env.*
+*.p12
+*.pfx
+*.pem
+*.key
