@@ -4,7 +4,7 @@
 
 1. A pessoa seleciona o XML da NF-e e o app extrai emitente, destinatário, itens, quantidade e unidade.
 2. O leitor identifica a sessão do Intersig e abre **Compra → Orçamentos/Pedidos → Pedidos**. A busca considera todas as empresas, pois um pedido pode estar na Matriz, no Corporativo, na Filial SC ou em `TODAS`.
-3. Localiza os pedidos candidatos pela razão social ou fantasia. Nome parecido e valor próximo ajudam na busca. O vínculo exige CNPJ do fornecedor confirmado no ERP e evidência nos itens. Usar o **F3 / Visualizar (Matricial)** para ler o relatório de cada candidato. Nessa visualização o CNPJ pode aparecer com o rótulo **CPF**.
+3. Localiza os pedidos candidatos pela razão social ou fantasia. Nome parecido e valor próximo ajudam na busca. O vínculo exige CNPJ completo confirmado no ERP e evidência nos itens. Um estabelecimento com a mesma raiz fica em consulta separada com saldo pendente. Usar o **F3 / Visualizar (Matricial)** para ler o relatório de cada candidato. Nessa visualização o CNPJ pode aparecer com o rótulo **CPF**.
 4. Consulta os itens pelo F7 após confirmar o CNPJ no F3. Lê a coluna Quantidade e cruza a soma com o total do pedido. Fecha a consulta sem salvar e entrega um resumo por pedido. Os detalhes ficam disponíveis para revisão. O app dá as orientações e a equipe faz os ajustes, a separação e a entrada no ERP.
 
 **Orçamentos ficam para uma etapa futura.** A ausência de correspondência em Pedidos vira uma pendência visível. Consultar o cadastro de Produtos para localizar compras sem nome correspondente pode ser acrescentado depois da busca principal.
@@ -48,7 +48,7 @@ Os testes ao vivo usaram comandos locais pontuais autorizados pelo Windows, dire
 
 - O app tenta a consulta no modo normal. Se o Windows identificar que o Intersig está elevado, solicita autorização apenas para o leitor. A confirmação vale para aquela consulta. Se o Intersig estiver fechado, minimizado ou bloqueado por outro motivo, o app mostra o aviso correspondente.
 - [autorizacao_leitor.py](autorizacao_leitor.py) abre o leitor pelo consentimento do Windows e troca dados por um canal local. [leitor_autorizado.py](leitor_autorizado.py) confirma o executável do ERP e recebe somente PID, chave, nome e CNPJ para consultar **Pedidos**. A leitura do XML, a comparação e o relatório rodam no app em modo normal. O OCR trabalha em memória.
-- A versão em uso fica em C:/Program Files/ConferenciaComprasLeitor-v4. Administradores e Sistema podem escrever na pasta. Usuários comuns têm somente leitura e execução. A pasta do projeto continua sendo a fonte editável.
+- A versão em uso fica em C:/Program Files/ConferenciaComprasLeitor-v6. Administradores e Sistema podem escrever na pasta. Usuários comuns têm somente leitura e execução. A pasta do projeto continua sendo a fonte editável.
 - [preparar_leitor.py](preparar_leitor.py) monta o pacote. [Instalar Leitor.ps1](<Instalar Leitor.ps1>) prepara o ZIP em modo normal e solicita consentimento para instalar a cópia verificada. Ao publicar uma atualização do leitor, use a mesma pasta versionada no instalador e na função leitor_instalado. Abra o app pelo atalho e valide a busca ao vivo após instalar.
 - O teste pela interface selecionou a NF-e **28652**, autorizou o leitor e pesquisou **KLINT** em **Pedidos**. A lista retornou **0** para esse filtro. O teste também confirmou o tratamento do cancelamento da autorização. A ausência de resultado não confirma que inexiste um pedido com outro nome cadastrado.
 
@@ -57,6 +57,12 @@ Os testes ao vivo usaram comandos locais pontuais autorizados pelo Windows, dire
 - **Continuar** mantém a NF-e validada na memória. Depois de corrigir o estado do Intersig ou cancelar, o botão reinicia a busca com os dados da mesma nota. **Selecionar XML** troca a nota.
 - O app indica que está iniciando o leitor e troca o texto para **Buscando pedidos no Intersig** após confirmar a conexão. O aviso de autorização é dado pela janela do próprio Windows quando necessária.
 - A NF-e **913636**, da Fagundez, chegou ao pedido **97185** pela aba Pedidos. O leitor reconheceu a janela do F3 e confirmou o CNPJ no campo **CPF** do fornecedor, mesmo com espaços introduzidos pelo OCR. O F3 identificou o fornecedor. A grade do F7 confirmou uma linha com SKU 036855, GTIN 7898544553761 e 50 UND. O pedido da Matriz contém um switch. A nota contém 20 adaptadores USB Archer T3U Mini e 2 adaptadores PCI Express Archer T2E. O app identificou os dois itens sem vínculo e suspendeu recomendações de saldo.
+
+## Pedidos de outro estabelecimento
+
+O F3 confirma o CNPJ completo do fornecedor. Se a raiz for a mesma e o estabelecimento for diferente, o leitor abre o F7 para consultar os itens. O resumo identifica a diferença de estabelecimento, mostra referências e quantidades comparáveis e mantém o saldo desse pedido pendente. Pedidos de outra raiz ficam fora da consulta ao F7. Produtos de outro estabelecimento ficam fora do cálculo de saldo de pedidos com CNPJ exato.
+
+No teste ao vivo da NF-e 28743, o app identificou o pedido 97175, o estabelecimento da Klint terminado em 0010-90 e a NF-e em 0009-57. O F7 confirmou o SKU 043463, referência 17716004 e 15 UND. A NF-e tem referência 28050002 e 180 MT. O resumo indicou produto divergente e saldo pendente. A descrição do F7 pode vir abreviada ou com ruídos de OCR.
 
 ## Pendências em ordem de trabalho
 

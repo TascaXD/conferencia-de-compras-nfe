@@ -6,7 +6,7 @@ from pathlib import Path
 import unittest
 
 from conferencia import evaluate, failure_report, read_invoice, report, summary_report
-from importar_pedidos import import_orders, supplier_cnpj_from_report
+from importar_pedidos import import_orders, supplier_cnpj_from_report, supplier_relationship
 from sessao_intersig import EstadoSessao, classificar_janelas
 
 
@@ -233,6 +233,67 @@ class ConferenciaTests(unittest.TestCase):
         self.assertIn('Saldo pendente', self.display())
         self.assertIn('Saldo bloqueado', self.summary())
         self.assertNotIn('Diferença provisória', self.summary())
+
+
+class EstabelecimentoTests(unittest.TestCase):
+    def setUp(self):
+        self.invoice = {
+            'key': 'teste', 'number': '1', 'supplier': 'Fornecedor de teste',
+            'cnpj': '12345678000111', 'recipient': 'filial',
+            'items': [dict(line='1', code='COD', name='11111111 Cabo óptico 6F',
+                           gtin=GTIN, qty=Decimal(180), unit='MT', order='')],
+        }
+        self.order = dict(id='100', branch='Matriz', supplier_cnpj='12345678000222', items=[
+            dict(sku='000007', barcode='000007', reference='22222222', name='Cabo óptico 24F',
+                 qty='15', unit='UND', gtin='')])
+        self.source = dict(invoice_key='teste', supplier_cnpj='', orders=[],
+                           related_orders=[self.order], complete=True, branches={'filial': 'Matriz'})
+
+    def display(self):
+        return chr(10).join(line for _, line in summary_report(self.invoice, self.source))
+
+    def test_cnpj_compara_raiz_e_estabelecimento(self):
+        self.assertEqual(supplier_relationship('12.345.678/0001-11', '12345678000111'), 'exact')
+        self.assertEqual(supplier_relationship('12.345.678/0001-11', '12345678000222'), 'related')
+        self.assertEqual(supplier_relationship('12.345.678/0001-11', '12345679000222'), 'unrelated')
+        self.assertEqual(supplier_relationship('12.345.678/0001-11', '12345678'), 'unrelated')
+
+    def test_consulta_da_mesma_raiz_mostra_produto_diferente_com_saldo_pendente(self):
+        rendered = self.display()
+        self.assertIn('Pedido 100 encontrado · estabelecimento diferente', rendered)
+        self.assertIn('produto divergente', rendered)
+        self.assertIn('Saldo pendente · NF-e 0001-11 · Pedido 0002-22', rendered)
+        self.assertIn('SKU 000007 · Ref. 22222222 · 15 UND', rendered)
+        self.assertIn('180 MT · Ref. na descrição 11111111', rendered)
+        self.assertNotIn('Ajustar quantidade', rendered)
+
+    def test_mesma_referencia_em_outro_estabelecimento_continua_pendente(self):
+        self.order['items'][0]['reference'] = '11111111'
+        rendered = self.display()
+        self.assertIn('Referência em comum', rendered)
+        self.assertIn('Saldo pendente', rendered)
+        self.assertNotIn('Quantidades conferem', rendered)
+        self.assertFalse(evaluate(self.invoice, self.source)[1])
+
+    def test_pedido_exato_e_outro_estabelecimento_ficam_separados(self):
+        self.source['supplier_cnpj'] = self.invoice['cnpj']
+        confirmed = dict(self.order, id='200', supplier_cnpj=self.invoice['cnpj'],
+                         items=[dict(sku='000010', name='Cabo óptico 6F', qty='180', unit='MT', gtin=GTIN)])
+        self.source['orders'].append(confirmed)
+        rendered = self.display()
+        self.assertIn('Pedido 200', rendered)
+        self.assertIn('Quantidades conferem', rendered)
+        self.assertIn('Pedido 100 encontrado', rendered)
+        self.assertIn('Saldo pendente · NF-e 0001-11 · Pedido 0002-22', rendered)
+        self.assertFalse(evaluate(self.invoice, self.source)[1])
+
+    def test_resumo_rejeita_raiz_ou_chave_alheia(self):
+        self.order['supplier_cnpj'] = '00000000000222'
+        with self.assertRaisesRegex(ValueError, 'mesma raiz'):
+            self.display()
+        self.source['invoice_key'] = 'outra'
+        with self.assertRaisesRegex(ValueError, 'outra NF-e'):
+            self.display()
 
 
 class SessaoTests(unittest.TestCase):

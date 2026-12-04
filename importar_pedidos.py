@@ -9,6 +9,16 @@ def cnpj(value):
     return text if re.fullmatch(r'[0-9]{14}', text) else ''
 
 
+def supplier_relationship(invoice_cnpj, order_cnpj):
+    invoice_identity = cnpj(invoice_cnpj)
+    order_identity = cnpj(order_cnpj)
+    if not invoice_identity or not order_identity:
+        return 'unrelated'
+    if invoice_identity == order_identity:
+        return 'exact'
+    return 'related' if invoice_identity[:8] == order_identity[:8] else 'unrelated'
+
+
 def read_order(path):
     data = path.read_bytes()
     encoding = 'utf-16' if data.startswith((b'\xff\xfe', b'\xfe\xff')) else 'utf-8-sig'

@@ -27,7 +27,7 @@ def leitor_instalado():
     folder = c.create_unicode_buffer(260)
     if c.windll.shell32.SHGetFolderPathW(None, 0x0026, None, 0, folder):
         raise ValueError('O Windows não localizou a pasta Arquivos de Programas.')
-    return Path(folder.value) / 'ConferenciaComprasLeitor-v4'
+    return Path(folder.value) / 'ConferenciaComprasLeitor-v6'
 
 
 def iniciar_leitor(canal):

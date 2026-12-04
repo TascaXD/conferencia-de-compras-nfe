@@ -183,6 +183,14 @@ def isolated_cell(img, bounds, scale=1):
     return ' '.join(token for row in lines(words(tile)) for token in row)
 
 
+def recover_numeric_cell(image, bounds, value, pattern):
+    if re.fullmatch(pattern, value):
+        return value
+    normal = isolated_cell(image, bounds).replace(' ', '')
+    enlarged = isolated_cell(image, bounds, scale=3).replace(' ', '')
+    return normal if normal == enlarged and re.fullmatch(pattern, normal) else ''
+
+
 def separation_grid_geometry(image):
     edges = []
     for x in range(5, image.width - 5):
@@ -251,11 +259,11 @@ def order_items(dialog):
         if unit.upper() not in unit_codes:
             unit = isolated_cell(image, bounds(5), scale=2).strip()
         unit = unit.upper() if unit.upper() in unit_codes else ''
-        qty = qty.replace(' ', '')
+        sku = recover_numeric_cell(image, bounds(1), sku, r'[0-9]{3,10}')
+        quantity_pattern = r'(?:\d{1,3}(?:\.\d{3})+|\d+),\d+'
+        qty = recover_numeric_cell(image, bounds(6), qty.replace(' ', ''), quantity_pattern)
         barcode = barcode.replace(' ', '')
-        if (not re.fullmatch(r'[0-9]{3,10}', sku) or not name or
-                not re.fullmatch(r'(?:\d{1,3}(?:\.\d{3})+|\d+),\d+', qty)
-                or decimal_br(qty) <= 0):
+        if not sku or not name or not qty or decimal_br(qty) <= 0:
             raise ConsultaIncompleta(f'SKU ou quantidade ilegível na linha {offset + 1} do F7.')
         gtin = barcode if re.fullmatch(r'(?:[0-9]{8}|[0-9]{12,14})', barcode) else ''
         items.append(dict(sku=sku, barcode=barcode, gtin=gtin, reference=reference,
@@ -614,28 +622,43 @@ def query_invoice(invoice):
         raise ConsultaIncompleta(f'Nenhum pedido apareceu em Pedidos para a busca por “{search}”. '
                                  'O fornecedor pode estar com outro nome no cadastro.')
 
-    orders, notes = [], []
+    return read_invoice_orders(invoice, entries, main, edit, grid, search)
+
+
+def read_invoice_orders(invoice, entries, main, edit, grid, search):
+    from importar_pedidos import supplier_relationship
+
+    orders, related_orders, notes = [], [], []
     complete = True
     for index, number, branch in entries:
         if control_text(edit) != search or not u.IsWindowEnabled(main):
             raise ConsultaIncompleta('A tela do Intersig mudou durante a consulta.')
         identity = supplier_in_matricial(grid, index, number)
-        if identity != invoice['cnpj']:
+        relationship = supplier_relationship(invoice['cnpj'], identity)
+        if relationship == 'unrelated':
             notes.append(f'Pedido {number} descartado: CNPJ do fornecedor difere da NF-e.')
             continue
         order = dict(id=number, branch=branch, supplier_cnpj=identity, items=[])
         try:
             order['items'] = view_order_items(grid, index, number)
         except ConsultaIncompleta as error:
-            complete = False
-            notes.append(f'Pedido {number} · {error}')
-        orders.append(order)
-    if not orders:
+            if relationship == 'exact':
+                complete = False
+                notes.append(f'Pedido {number} · {error}')
+            else:
+                order['items_error'] = str(error)
+        if relationship == 'exact':
+            orders.append(order)
+        else:
+            related_orders.append(order)
+    if not orders and not related_orders:
         raise ConsultaIncompleta('Os pedidos encontrados pelo nome têm CNPJ diferente do CNPJ da NF-e.')
     if not complete:
         notes.insert(0, 'Pedidos com CNPJ confirmado: ' + ', '.join(order['id'] for order in orders) + '.')
-    return dict(invoice_key=invoice['key'], supplier_cnpj=orders[0]['supplier_cnpj'], orders=orders,
-                branches={'04912543000306': 'FILIAL SC'}, complete=complete, catalog_notes=notes)
+    return dict(invoice_key=invoice['key'], supplier_cnpj=orders[0]['supplier_cnpj'] if orders else '',
+                orders=orders, related_orders=related_orders, branches={'04912543000306': 'FILIAL SC'},
+                complete=complete, catalog_notes=notes)
+
 
 if __name__=='__main__':
     sys.path.insert(0, str(Path(__file__).resolve().parent))
