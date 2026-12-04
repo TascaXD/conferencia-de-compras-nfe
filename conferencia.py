@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
+from typing import NamedTuple
 import unicodedata
 import xml.etree.ElementTree as ET
 from importar_pedidos import cnpj, import_orders
@@ -150,7 +151,19 @@ def invalid_invoice_gtin(item):
     return bool(raw and text_key(raw) != 'SEM GTIN' and not gtin(raw))
 
 
+class QuantityDifference(NamedTuple):
+    order: str
+    sku: str
+    delta: Decimal
+    unit: str
+
+
 def evaluate(invoice, source, choices=None):
+    results, actions, observations, products, _ = evaluate_with_differences(invoice, source, choices)
+    return results, actions, observations, products
+
+
+def evaluate_with_differences(invoice, source, choices=None):
     choices = choices or {}
     expected = source.get('invoice_key')
     if expected and expected != invoice['key']:
@@ -161,7 +174,7 @@ def evaluate(invoice, source, choices=None):
     if (source.get('complete') is not True or not supplied_cnpj or
             (not expected and source.get('kind') != 'order_export')):
         return ([(item, '', 'Consulta incompleta', []) for item in invoice['items']],
-                [], ['Confirme a origem dos pedidos, a chave da nota ou a seleção explícita da exportação, e o CNPJ.'], {})
+                [], ['Confirme a origem dos pedidos, a chave da nota ou a seleção explícita da exportação, e o CNPJ.'], {}, [])
     orders = [{**o, "items": group_order_items(o["items"])} for o in source["orders"]]
     products = {p['sku']: p for p in source.get('products', [])}
     indexed = defaultdict(list)
@@ -188,7 +201,7 @@ def evaluate(invoice, source, choices=None):
                 codes[sku].add(gtin(row['gtin']))
             supplier_codes[sku].update(row.get('supplier_codes', []))
     destination = source.get('branches', {}).get(invoice['recipient'])
-    results, actions, observations = [], [], []
+    results, actions, observations, provisional = [], [], [], []
     holds = set()
     hold_all = False
     applied = defaultdict(Decimal)
@@ -231,6 +244,7 @@ def evaluate(invoice, source, choices=None):
                                     'Confirme as linhas na exportação antes de concluir o saldo.')
             else:
                 status = 'Verificar pedido'
+                item = {**item, 'candidate_orders': order_numbers}
                 observations.append(f'Item {item["line"]} · SKU {sku} aparece nos pedidos '
                                     f'{", ".join(order_numbers)}.')
         elif not options:
@@ -270,8 +284,11 @@ def evaluate(invoice, source, choices=None):
                 item = {**item, 'matched_order': order['id'],
                         'link': {'row': row, 'quantity': amount, 'evidence': ' + '.join(evidence)}}
         results.append((item, sku, status, []))
+    unmatched = any(not item.get('matched_order') for item, _, _, _ in results)
     if hold_all:
         observations.append('Saldos suspensos. Há item sem identificação suficiente para determinar quais pedidos ele afeta.')
+    elif unmatched:
+        observations.append('Saldos suspensos. Há itens da NF-e sem pedido confirmado.')
     orders_with_quantities = {order_id for order_id, _ in applied}
     for order in orders:
         order_id = order['id']
@@ -289,14 +306,19 @@ def evaluate(invoice, source, choices=None):
             if counts[sku] > 1 or sku in holds or not unit_key(row.get('unit')):
                 continue
             delta = finite_quantity(row['qty'], sku) - applied[(order_id, sku)]
-            if delta:
+            if not delta:
+                continue
+            unit = row['unit'].strip()
+            if unmatched:
+                provisional.append(QuantityDifference(order_id, sku, delta, unit))
+            else:
                 action = 'Deixar em aberto' if delta > 0 else 'Adicionar ao pedido'
-                actions.append((action, order_id, sku, f'{abs(delta):f} {row["unit"].strip()}', row['name']))
-    return results, actions, observations, products
+                actions.append((action, order_id, sku, f'{abs(delta):f} {unit}', row['name']))
+    return results, actions, observations, products, provisional
 
 
 def report(invoice, source, choices=None):
-    results, actions, notes, _ = evaluate(invoice, source, choices)
+    results, actions, notes, _, provisional = evaluate_with_differences(invoice, source, choices)
     if results and results[0][2] == 'Consulta incompleta':
         details = source.get('catalog_notes') or notes
         return [('title', f'NF-e {invoice["number"]}'), ('heading', 'Conferência incompleta')] + [
@@ -328,7 +350,6 @@ def report(invoice, source, choices=None):
         for item, sku in linked[number]:
             link = item['link']
             row = link['row']
-            amount = link['quantity']
             blocks.append(('body', f'{item["name"]} · SKU {sku} · {link["evidence"]}\n'
                            f'NF-e {item["qty"]:f} {item["unit"]} · Pedido {row["qty"]} {row["unit"]}'))
             if row['line_count'] > 1:
@@ -337,10 +358,9 @@ def report(invoice, source, choices=None):
                 blocks.append(('action', f'GTIN inválido na NF-e · item {item["line"]} · {item["gtin"]}.'))
             if item.get('order'):
                 blocks.append(('note', f'Referência informada na NF-e (xPed) · {item["order"]}'))
-            if unit_key(item['unit']) != unit_key(row['unit']):
-                factor = amount / item['qty']
-                blocks.append(('note', f'Conversão {item["unit"]} × {factor:f} = {amount:f} {row["unit"]}. '
-                               'Fator CX/n informado na descrição da NF-e.'))
+            conversion = conversion_note(item, sku)
+            if conversion:
+                blocks.append(('note', conversion))
         if not source.get('branches', {}).get(invoice['recipient']) and not any(
                 a[0]=='Verificar filial' and a[1]==number for a in actions):
             blocks.append(('action', 'Verificar filial · Confirme a empresa do pedido e o destinatário da NF-e.'))
@@ -352,6 +372,8 @@ def report(invoice, source, choices=None):
                 blocks.append(('action', f'{action} · {format(Decimal(amount).normalize(), "f")} {unit} do SKU {sku}.'))
             else:
                 blocks.append(('action', f'{action} · {detail}'))
+        blocks.extend(('note', provisional_note(difference)) for difference in provisional
+                      if difference.order == number)
         affected = [(item, sku, status, selection) for item, sku, status, selection in pending
                     if (sku and sku in by_sku) or set(selection).intersection(by_sku) or
                     (not sku and not selection)]
@@ -392,6 +414,27 @@ def short_quantity(value):
     return format(Decimal(value).normalize(), 'f').replace('.', ',')
 
 
+def conversion_note(item, sku):
+    link = item.get('link')
+    if not link:
+        return None
+    source_unit = unit_key(item['unit'])
+    order_unit = unit_key(link['row']['unit'])
+    if source_unit == order_unit:
+        return None
+    converted = link['quantity']
+    factor = short_quantity(converted / item['qty'])
+    return (f'Conversão · SKU {sku} · {short_quantity(item["qty"])} {source_unit} × '
+            f'{factor} {order_unit}/{source_unit} = {short_quantity(converted)} {order_unit}. '
+            f'Fator {source_unit}/{factor} na descrição da NF-e.')
+
+
+def provisional_note(difference):
+    direction = 'vieram a menos' if difference.delta > 0 else 'vieram a mais'
+    amount = short_quantity(abs(difference.delta))
+    return f'Diferença provisória · SKU {difference.sku} · {amount} {difference.unit} {direction}.'
+
+
 def order_action(action, order_rows):
     label, _, sku, qty, detail = action
     if not sku:
@@ -410,6 +453,8 @@ def order_action(action, order_rows):
 def pending_action(item, sku, status):
     name = f'{short_quantity(item["qty"])} {item["unit"]} · {item["name"]}'
     product = f'SKU {sku}' if sku else name
+    if status == 'Verificar pedido':
+        return f'{status} · {product} · Pedidos candidatos: {", ".join(item["candidate_orders"])}.'
     if status in ('Verificar embalagem', 'Unidade do pedido ausente'):
         row = item['matched_row']
         unit = row.get('unit') or 'unidade ausente'
@@ -422,7 +467,7 @@ def pending_action(item, sku, status):
 
 
 def summary_report(invoice, source):
-    results, actions, notes, _ = evaluate(invoice, source)
+    results, actions, notes, _, provisional = evaluate_with_differences(invoice, source)
     title = ('title', f'NF-e {invoice["number"]}')
     if results and results[0][2] == 'Consulta incompleta':
         return [title, ('heading', 'Conferência incompleta')] + [
@@ -453,8 +498,16 @@ def summary_report(invoice, source):
         order_actions = [action for action in actions if action[1] == number]
         grouped = group_order_items(order['items'])
         order_rows = {row['sku']: row for row in grouped}
-        blocks.extend(('action', order_action(action, order_rows)) for action in order_actions)
         rows = by_order[number]
+        for item, sku, _ in rows:
+            conversion = conversion_note(item, sku)
+            if conversion:
+                blocks.append(('note', conversion))
+        blocks.extend(('action', order_action(action, order_rows)) for action in order_actions)
+        if unmatched:
+            blocks.append(('note', 'Saldo bloqueado enquanto houver itens da NF-e sem pedido confirmado.'))
+            blocks.extend(('note', provisional_note(difference)) for difference in provisional
+                          if difference.order == number)
         pending = [(item, sku, status) for item, sku, status in rows if 'link' not in item]
         blocks.extend(('action', pending_action(*row)) for row in pending)
         invalid_gtins = [sku for item, sku, _ in rows if invalid_invoice_gtin(item)]
@@ -467,8 +520,6 @@ def summary_report(invoice, source):
         if not pending and not unmatched and not invalid_gtins and not repeated and units_complete and not any(
                 action[2] for action in order_actions):
             blocks.append(('body', 'Quantidades conferem.'))
-        elif unmatched:
-            blocks.append(('note', 'Confira os itens sem pedido antes de ajustar o saldo.'))
         elif not units_complete and not pending:
             blocks.append(('action', 'Verificar unidade dos produtos sem unidade informada no pedido.'))
 

@@ -83,6 +83,33 @@ class ConferenciaTests(unittest.TestCase):
         self.assertNotIn('compradora', rendered)
         self.assertNotIn('Adicionar ao pedido 10', rendered)
 
+    def test_resumo_e_motor_bloqueiam_ajustes_com_sku_identificado_sem_pedido(self):
+        self.source['products'] = [dict(sku='000009', name='Produto extra', gtin=OTHER_GTIN)]
+        self.invoice['items'].append(dict(self.item, line='2', name='Produto extra', gtin=OTHER_GTIN))
+        for received, direction in ((7, 'a menos'), (13, 'a mais')):
+            with self.subTest(received=received):
+                self.item['qty'] = Decimal(received)
+                for rendered in (self.summary(), self.display()):
+                    self.assertIn(f'Diferença provisória · SKU 000001 · 3 UN vieram {direction}.', rendered)
+                    self.assertNotIn('Deixar em aberto', rendered)
+                    self.assertNotIn('Ajustar quantidade', rendered)
+                    self.assertNotIn('Adicionar ao pedido', rendered)
+                self.assertIn('Saldo bloqueado', self.summary())
+                self.assertFalse(self.evaluate()[1])
+
+    def test_conversao_no_resumo_informa_origem_e_diferenca(self):
+        self.item.update(qty=Decimal(1), unit='CX', name='Produto de teste CX/10')
+        self.row['qty'] = '12'
+        rendered = self.summary()
+        self.assertIn('1 CX × 10 UN/CX = 10 UN', rendered)
+        self.assertIn('Fator CX/10 na descrição da NF-e', rendered)
+        self.assertIn('Deixar em aberto · 2 UN do SKU 000001', rendered)
+        self.item['name'] = 'Produto de teste sem indicação de embalagem'
+        rendered = self.summary()
+        self.assertIn('Verificar unidade', rendered)
+        self.assertNotIn('Deixar em aberto', rendered)
+        self.assertNotIn('Conversão', rendered)
+
     def test_resumo_preserva_pedido_com_unidade_divergente(self):
         self.item['unit'] = 'MT'
         self.row['unit'] = 'PCT'
@@ -141,6 +168,7 @@ class ConferenciaTests(unittest.TestCase):
         self.source['orders'].append(dict(id='20', branch='Filial', items=[self.row.copy()]))
         self.assertEqual(self.evaluate()[0][0][2], 'Verificar pedido')
         self.assertIn('SKUs que aparecem em mais de um pedido', self.summary())
+        self.assertIn('Verificar pedido · SKU 000001 · Pedidos candidatos: 10, 20.', self.summary())
         self.assertEqual(self.evaluate({'1': ('10', '000001')})[0][0][2], 'Vinculado ao pedido 10')
 
     def test_linhas_equivalentes_somadas_no_mesmo_pedido(self):
@@ -203,6 +231,8 @@ class ConferenciaTests(unittest.TestCase):
         self.invoice['items'].append(dict(self.item, line='2', name='Indeterminado', gtin='', code='X'))
         self.assertFalse(self.evaluate()[1])
         self.assertIn('Saldo pendente', self.display())
+        self.assertIn('Saldo bloqueado', self.summary())
+        self.assertNotIn('Diferença provisória', self.summary())
 
 
 class SessaoTests(unittest.TestCase):
