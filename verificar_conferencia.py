@@ -240,6 +240,75 @@ class ConferenciaTests(unittest.TestCase):
         self.assertEqual(self.evaluate()[0][0][2], 'GTIN conflitante')
         self.assertFalse(self.evaluate()[1])
 
+    def test_referencia_dentro_de_outro_modelo_nao_vincula(self):
+        self.row.update(reference='12345678', gtin='')
+        self.item.update(code='12345678', gtin='')
+        for name in ('Produto de teste X-12345678-PLUS', 'Produto de teste MOD/12345678'):
+            with self.subTest(name=name):
+                self.item['name'] = name
+                rows, actions, _, _ = self.evaluate()
+                self.assertEqual(rows[0][2], 'Verificar SKU')
+                self.assertFalse(actions)
+        self.item['name'] = 'Produto de teste (12345678).'
+        self.assertEqual(self.evaluate()[0][0][2], 'Vinculado ao pedido 10')
+
+    def test_referencia_em_comum_com_tensao_ou_fibras_diferentes(self):
+        self.row.update(reference='12345678', gtin='')
+        self.item.update(code='12345678', gtin='')
+        variants = (
+            ('Fonte 220 V', 'Fonte 110V', 'tensão'),
+            ('Cabo óptico 06F', 'Cabo óptico 24 fibras', 'número de fibras'),
+        )
+        for invoice_name, order_name, attribute in variants:
+            with self.subTest(attribute=attribute):
+                self.item['name'] = f'{invoice_name} - 12345678'
+                self.row['name'] = order_name
+                self.assertFalse(self.evaluate()[1])
+                self.assertIn(f'Variante divergente · {attribute}', self.summary())
+                self.assertIn(f'Candidato · SKU 000001 · Ref. 12345678 · Pedido 10 · {order_name}',
+                              self.summary())
+
+    def test_variantes_compativeis_e_gtin_com_descricoes_diferentes(self):
+        self.row.update(reference='12345678', name='Fonte de alimentação 100-240 VAC')
+        self.item.update(code='12345678', gtin='', name='Fonte 220V - 12345678')
+        self.assertEqual(self.evaluate()[0][0][2], 'Vinculado ao pedido 10')
+        self.item.update(code='OUTRO', gtin=GTIN, name='Adaptador de energia')
+        self.assertEqual(self.evaluate()[0][0][2], 'Vinculado ao pedido 10')
+
+    def test_codigo_e_referencia_divergentes_suspendem_os_dois_skus(self):
+        self.row.update(supplier_codes=['12345678'], reference='87654321', name='Adaptador A', gtin=GTIN)
+        other = dict(self.row, sku='000002', supplier_codes=[], reference='12345678',
+                     name='Adaptador B', gtin=OTHER_GTIN)
+        self.order['items'].append(other)
+        self.item.update(code='12345678', name='Adaptador - 12345678')
+        # Ambos também têm linhas confirmadas, mas a pendência pode alterar os dois saldos.
+        self.invoice['items'].extend([
+            dict(self.item, line='2', code='OUTRO-A', name='Adaptador A'),
+            dict(self.item, line='3', code='OUTRO-B', name='Adaptador B', gtin=OTHER_GTIN),
+        ])
+        for barcode in ('', GTIN):
+            with self.subTest(barcode=barcode):
+                self.item['gtin'] = barcode
+                rows, actions, _, _ = self.evaluate()
+                self.assertEqual(rows[0][3], ['000001', '000002'])
+                self.assertTrue(all(row[2].startswith('Vinculado') for row in rows[1:]))
+                self.assertFalse(actions)
+                for rendered in (self.summary(), self.display()):
+                    self.assertIn('Código do fornecedor e referência apontam para SKUs diferentes', rendered)
+                    self.assertNotIn('Diferença provisória', rendered)
+                    self.assertNotIn('Deixar em aberto', rendered)
+
+    def test_resumo_mostra_detalhes_dos_skus_com_a_mesma_referencia(self):
+        self.row.update(reference='12345678', gtin='', name='Adaptador A')
+        self.source['orders'].append(dict(id='20', branch='Filial', items=[
+            dict(self.row, sku='000002', name='Adaptador B')]))
+        self.item.update(code='12345678', name='Adaptador - 12345678', gtin='')
+        for rendered in (self.summary(), self.display()):
+            self.assertIn('Verificar SKU', rendered)
+            self.assertIn('Candidato · SKU 000001 · Ref. 12345678 · Pedido 10 · Adaptador A', rendered)
+            self.assertIn('Candidato · SKU 000002 · Ref. 12345678 · Pedido 20 · Adaptador B', rendered)
+        self.assertFalse(self.evaluate()[1])
+
     def test_item_sem_identificacao_suspende_saldo(self):
         self.invoice['items'].append(dict(self.item, line='2', name='Indeterminado', gtin='', code='X'))
         self.assertFalse(self.evaluate()[1])

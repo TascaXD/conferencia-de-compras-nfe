@@ -151,6 +151,39 @@ def invalid_invoice_gtin(item):
     return bool(raw and text_key(raw) != 'SEM GTIN' and not gtin(raw))
 
 
+def confirmed_description_reference(item):
+    code = item['code'].strip().upper()
+    if len(code) >= 4 and code in re.findall(r'[A-Z0-9]+(?:[._/-]+[A-Z0-9]+)*', item['name'].upper()):
+        return code
+    return ''
+
+
+def voltage_ranges(description):
+    ranges = []
+    for values in re.findall(r'(?<!\w)((?:[0-9]{2,3}\s*[/–-]\s*)*[0-9]{2,3})'
+                             r'\s*(?:VOLTS?|V(?:AC|DC)?)\b', description):
+        for value in values.split('/'):
+            numbers = [int(number) for number in re.findall(r'[0-9]+', value)]
+            ranges.append((min(numbers), max(numbers)))
+    return ranges
+
+
+def conflicting_attributes(invoice_name, order_name):
+    invoice_name, order_name = invoice_name.upper(), order_name.upper()
+    differences = []
+    invoice_volts, order_volts = voltage_ranges(invoice_name), voltage_ranges(order_name)
+    if (invoice_volts and order_volts and not any(
+            low <= other_high and other_low <= high
+            for low, high in invoice_volts for other_low, other_high in order_volts)):
+        differences.append('tensão')
+    fiber_count = r'\b([0-9]+)\s*(?:FIBRAS?|F)\b'
+    invoice_fibers = {int(count) for count in re.findall(fiber_count, invoice_name)}
+    order_fibers = {int(count) for count in re.findall(fiber_count, order_name)}
+    if invoice_fibers and order_fibers and invoice_fibers.isdisjoint(order_fibers):
+        differences.append('número de fibras')
+    return differences
+
+
 class QuantityDifference(NamedTuple):
     order: str
     sku: str
@@ -216,23 +249,27 @@ def evaluate_with_differences(invoice, source, choices=None):
             observations.append(f'Item {item["line"]} · GTIN inválido na NF-e: {item["gtin"]}.')
         barcode = {sku for sku, values in codes.items() if code and code in values}
         supplier = {sku for sku, values in supplier_codes.items() if item['code'] and item['code'] in values}
-        supplier_code = item['code'].strip().upper()
-        reference = set()
-        if (re.fullmatch(r'[A-Z0-9][A-Z0-9._/-]{3,}', supplier_code)
-                and re.search(rf'(?<![A-Z0-9]){re.escape(supplier_code)}(?![A-Z0-9])', item['name'].upper())):
-            reference = order_references.get(supplier_code, set())
-        identifiers = supplier or reference
+        reference = order_references.get(confirmed_description_reference(item), set())
+        evidence_skus = barcode | supplier | reference
+        identifiers = supplier & reference if supplier and reference else supplier | reference
+        identifier_conflict = bool(supplier and reference and not identifiers)
         conflicts = {sku for sku in identifiers if code and codes[sku] and code not in codes[sku]}
         verified = (barcode & identifiers if barcode and identifiers else barcode | identifiers) - conflicts
-        selection = sorted(barcode | identifiers) or candidates(item, products)
-        sku = next(iter(verified)) if len(verified) == 1 and not conflicts else ''
+        selection = sorted(evidence_skus) if evidence_skus else candidates(item, products)
+        sku = next(iter(verified)) if len(verified) == 1 and not conflicts and not identifier_conflict else ''
         chosen_order, chosen_sku = choices.get(item['line'], ('', ''))
-        if chosen_sku and any(o['id'] == chosen_order for o, _ in indexed[chosen_sku]):
+        manual_choice = bool(chosen_sku and any(o['id'] == chosen_order for o, _ in indexed[chosen_sku]))
+        if manual_choice:
             sku = chosen_sku
         if not sku:
-            status = 'GTIN conflitante' if conflicts else ('Verificar SKU' if selection else 'Item não localizado nos pedidos consultados')
-            if barcode or identifiers:
-                holds.update(barcode | identifiers)
+            if identifier_conflict:
+                status = 'Código do fornecedor e referência apontam para SKUs diferentes'
+            elif conflicts:
+                status = 'GTIN conflitante'
+            else:
+                status = 'Verificar SKU' if selection else 'Item não localizado nos pedidos consultados'
+            if evidence_skus:
+                holds.update(evidence_skus)
             else:
                 hold_all = True
             if selection:
@@ -240,7 +277,7 @@ def evaluate_with_differences(invoice, source, choices=None):
             results.append((item, '', status, selection))
             continue
         options = indexed[sku]
-        if chosen_order:
+        if manual_choice:
             options = [(o, r) for o, r in options if o['id'] == chosen_order]
         if len(options) > 1:
             holds.add(sku)
@@ -261,13 +298,20 @@ def evaluate_with_differences(invoice, source, choices=None):
             status = 'Item não localizado nos pedidos consultados'
         else:
             order, row = options[0]
-            amount = units_in_order(item, row.get('unit'))
             order_gtin = gtin(row.get('gtin'))
+            differences = [] if manual_choice else conflicting_attributes(item['name'], row['name'])
+            amount = units_in_order(item, row.get('unit'))
             if code and order_gtin and code != order_gtin:
                 holds.add(sku)
                 status = 'GTIN conflitante'
                 observations.append(f'Item {item["line"]} · GTIN da NF-e difere do GTIN '
                                     f'do SKU {sku} no pedido {order["id"]}.')
+            elif differences:
+                holds.add(sku)
+                status = 'Variante divergente · ' + ', '.join(differences)
+                observations.append(f'Item {item["line"]} · {status} no SKU {sku} do pedido {order["id"]}.')
+                results.append((item, '', status, selection))
+                continue
             elif amount is None:
                 used.add(order['id'])
                 item = {**item, 'matched_order': order['id'], 'matched_row': row}
@@ -280,7 +324,7 @@ def evaluate_with_differences(invoice, source, choices=None):
                 used.add(order['id'])
                 status = f'Vinculado ao pedido {order["id"]}'
                 evidence = []
-                if chosen_order and chosen_sku:
+                if manual_choice:
                     evidence.append('revisão manual')
                 else:
                     if code and code == gtin(row.get('gtin')):
@@ -291,7 +335,7 @@ def evaluate_with_differences(invoice, source, choices=None):
                         evidence.append('GTIN de outra linha do SKU na captura')
                     if sku in supplier:
                         evidence.append('código do fornecedor')
-                    elif sku in reference:
+                    if sku in reference:
                         evidence.append('referência do pedido confirmada no código e na descrição da NF-e')
                 item = {**item, 'matched_order': order['id'],
                         'link': {'row': row, 'quantity': amount, 'evidence': ' + '.join(evidence)}}
@@ -410,6 +454,7 @@ def report(invoice, source, choices=None):
         blocks.append(('action', f'Item {item["line"]} · {status}{choices_text}'))
         blocks.append(('body', f'{item["qty"]:f} {item["unit"]} · {item["name"]}\n'
                        f'Cód. fornecedor {item["code"]} · GTIN {item["gtin"] or "ausente"}'))
+        blocks.extend(candidate_blocks(selection, source['orders']))
         if invalid_invoice_gtin(item):
             blocks.append(('action', f'GTIN inválido na NF-e · {item["gtin"]}.'))
         if item.get('order'):
@@ -476,6 +521,17 @@ def pending_action(item, sku, status):
         sku_label = f' · SKU {sku}' if sku else ''
         return f'{name}{sku_label} · {status}.'
     return f'{status} · {product}.'
+
+
+def candidate_blocks(selection, orders):
+    if not selection:
+        return []
+    candidates_in_orders = {
+        (row['sku'], order['id'], str(row.get('reference') or 'não informada'), row['name'])
+        for order in orders for row in order['items'] if row['sku'] in selection
+    }
+    return [('body', f'Candidato · SKU {sku} · Ref. {reference} · Pedido {order} · {name}')
+            for sku, order, reference, name in sorted(candidates_in_orders)]
 
 
 def invoice_description_reference(item):
@@ -557,15 +613,15 @@ def summary_report(invoice, source):
 
     by_order = defaultdict(list)
     unmatched = []
-    for item, sku, status, _ in results:
+    for item, sku, status, selection in results:
         order_id = item.get('matched_order')
         if order_id:
             by_order[order_id].append((item, sku, status))
         else:
-            unmatched.append((item, sku, status))
+            unmatched.append((item, sku, status, selection))
     blocks = [title]
     if not by_order:
-        if any(status == 'Verificar pedido' for _, _, status in unmatched):
+        if any(status == 'Verificar pedido' for _, _, status, _ in unmatched):
             blocks.append(('heading', 'Confirme o pedido dos SKUs que aparecem em mais de um pedido'))
         else:
             blocks.append(('heading', 'Nenhum pedido com itens da NF-e foi identificado'))
@@ -603,7 +659,9 @@ def summary_report(invoice, source):
 
     if unmatched:
         blocks.append(('heading', 'Itens da NF-e sem pedido confirmado'))
-        blocks.extend(('action', pending_action(*row)) for row in unmatched)
+        for item, sku, status, selection in unmatched:
+            blocks.append(('action', pending_action(item, sku, status)))
+            blocks.extend(candidate_blocks(selection, source['orders']))
     return blocks + related
 
 
