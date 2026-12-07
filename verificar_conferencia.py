@@ -94,7 +94,7 @@ class ConferenciaTests(unittest.TestCase):
                     self.assertNotIn('Deixar em aberto', rendered)
                     self.assertNotIn('Ajustar quantidade', rendered)
                     self.assertNotIn('Adicionar ao pedido', rendered)
-                self.assertIn('Saldo bloqueado', self.summary())
+                self.assertNotIn('Saldo bloqueado', self.summary())
                 self.assertFalse(self.evaluate()[1])
 
     def test_conversao_no_resumo_informa_origem_e_diferenca(self):
@@ -227,11 +227,24 @@ class ConferenciaTests(unittest.TestCase):
         self.assertEqual(rows[0][2], 'GTIN conflitante')
         self.assertFalse(actions)
 
+    def test_referencia_exata_quando_gtin_do_pedido_esta_ilegivel(self):
+        self.item.update(code='12345678', name='Adaptador USB - 12345678', qty=Decimal(13))
+        self.row.update(reference='12345678', gtin='1234567890123', qty='12')
+        self.assertEqual(self.evaluate()[0][0][2], 'Vinculado ao pedido 10')
+        self.assertIn('referência do pedido', self.display())
+        self.assertIn('de 12 para 13 UN', self.summary())
+        self.item['name'] = 'Adaptador USB sem referência'
+        self.assertFalse(self.evaluate()[1])
+        self.item['name'] = 'Adaptador USB - 12345678'
+        self.row['gtin'] = OTHER_GTIN
+        self.assertEqual(self.evaluate()[0][0][2], 'GTIN conflitante')
+        self.assertFalse(self.evaluate()[1])
+
     def test_item_sem_identificacao_suspende_saldo(self):
         self.invoice['items'].append(dict(self.item, line='2', name='Indeterminado', gtin='', code='X'))
         self.assertFalse(self.evaluate()[1])
         self.assertIn('Saldo pendente', self.display())
-        self.assertIn('Saldo bloqueado', self.summary())
+        self.assertNotIn('Saldo bloqueado', self.summary())
         self.assertNotIn('Diferença provisória', self.summary())
 
 
