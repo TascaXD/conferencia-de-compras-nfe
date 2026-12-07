@@ -3,12 +3,15 @@ import ctypes as c
 from ctypes import wintypes as w
 from enum import Enum
 import os
+import re
 
 
 class EstadoSessao(Enum):
     MINIMIZADO = 'O Intersig está minimizado. Restaure a janela. Ela pode ficar atrás do app.'
     LOGIN = 'O Intersig está na tela de login. Entre com seu usuário e tente novamente.'
     BLOQUEADO = 'Há uma janela adicional ou um aviso aberto no Intersig. Resolva-o e tente novamente.'
+    SEPARACAO = ('A tela de separação do F7 está aberta no Intersig. Termine a operação ou volte à '
+                 'lista de pedidos e clique em Continuar.')
     DESCONHECIDO = 'O Intersig está aberto, mas o app não reconheceu o menu nem a tela de login.'
     PRIVILEGIOS = ('O Intersig está aberto, mas o Windows bloqueou o controle da janela. '
                    'O Intersig está rodando como administrador e o leitor em modo normal.')
@@ -29,6 +32,20 @@ def classificar_janelas(janelas, tem_login):
     if not menus[0][2] or any(j[0] not in ('TApplication', 'TForm_Menu') for j in janelas):
         return EstadoSessao.BLOQUEADO
     return EstadoSessao.PRONTO
+
+
+def visualizacao_retomavel(janelas):
+    """Identifica uma visualização de pedido isolada entre as janelas do Intersig."""
+    extras = [(handle, kind, title) for handle, (kind, title) in janelas.items()
+              if kind not in ('TApplication', 'TForm_Menu')]
+    if len(extras) != 1:
+        return None
+    handle, kind, title = extras[0]
+    if kind != 'TForm_Rel':
+        return None
+    match = re.fullmatch(
+        r'(?:Pedido|Orçamento|Ordem de Compra)\s+N\.?[º°o]?\.?\s+([0-9]+)', title.strip(), re.I)
+    return (handle, match[1]) if match else None
 
 
 def janela_de_login(window, descendants, info, user32):

@@ -387,21 +387,55 @@ def visible_roots():
 
 
 def ready_menu():
-    from sessao_intersig import EstadoSessao, classificar_janelas, integridade_da_sessao, janela_de_login
+    from sessao_intersig import (
+        EstadoSessao, classificar_janelas, integridade_da_sessao, janela_de_login, visualizacao_retomavel,
+    )
 
-    roots = visible_roots()
-    classes = {h: info(h)[0] for h in roots}
-    menu = [h for h, klass in classes.items() if klass == 'TForm_Menu']
-    has_login = any(janela_de_login(h, enum, info, u) for h, klass in classes.items()
-                    if klass not in ('TForm_Menu', 'TApplication') and not u.IsIconic(h))
-    state = classificar_janelas([(klass, bool(u.IsIconic(h)), bool(u.IsWindowEnabled(h)))
-                                 for h, klass in classes.items()], has_login)
-    if state != EstadoSessao.PRONTO:
+    windows = {handle: info(handle) for handle in visible_roots()}
+    menus = [handle for handle, (kind, _) in windows.items() if kind == 'TForm_Menu']
+    has_login = any(janela_de_login(handle, enum, info, u) for handle, (kind, _) in windows.items()
+                    if kind not in ('TForm_Menu', 'TApplication') and not u.IsIconic(handle))
+    state = classificar_janelas([(kind, bool(u.IsIconic(handle)), bool(u.IsWindowEnabled(handle)))
+                                 for handle, (kind, _) in windows.items()], has_login)
+    preview = None
+    if state == EstadoSessao.BLOQUEADO:
+        if any(kind == 'TForm_SeparPedido' for kind, _ in windows.values()):
+            raise ConsultaIncompleta(EstadoSessao.SEPARACAO.value)
+        if children(menus[0], 'TForm_ORCA_PED_COMPRA'):
+            preview = visualizacao_retomavel(windows)
+    if state != EstadoSessao.PRONTO and preview is None:
         raise ConsultaIncompleta(state.value)
+
     intersig, leitor = integridade_da_sessao(PROCESS)
     if intersig is not None and leitor is not None and intersig > leitor:
         raise PermissaoLeitor(EstadoSessao.PRIVILEGIOS.value)
-    return menu[0]
+    if preview:
+        report, number = preview
+        resume_from_preview(menus[0], report, number, windows)
+    return menus[0]
+
+
+def resume_from_preview(menu, report, number, windows):
+    from sessao_intersig import EstadoSessao
+
+    before = set(windows)
+    if visible_roots() != before or info(report) != windows[report]:
+        raise ConsultaIncompleta(EstadoSessao.BLOQUEADO.value)
+
+    post(report, 0x0100, 27)  # Esc direcionado à visualização.
+    for _ in range(4):
+        time.sleep(.10)
+        if report not in visible_roots():
+            break
+    else:
+        if visible_roots() != before or info(report) != windows[report]:
+            raise ConsultaIncompleta(EstadoSessao.BLOQUEADO.value)
+        close_order_preview(report, before - {report}, number)
+
+    remaining = visible_roots()
+    if (not u.IsWindowEnabled(menu) or menu not in remaining or not remaining <= before - {report}
+            or not children(menu, 'TForm_ORCA_PED_COMPRA')):
+        raise ConsultaIncompleta(EstadoSessao.BLOQUEADO.value)
 
 
 def one(handles, message):

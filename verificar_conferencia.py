@@ -7,7 +7,7 @@ import unittest
 
 from conferencia import evaluate, failure_report, read_invoice, report, summary_report
 from importar_pedidos import import_orders, supplier_cnpj_from_report, supplier_relationship
-from sessao_intersig import EstadoSessao, classificar_janelas
+from sessao_intersig import EstadoSessao, classificar_janelas, visualizacao_retomavel
 
 
 def gtin_with_check_digit(body):
@@ -297,6 +297,21 @@ class EstabelecimentoTests(unittest.TestCase):
 
 
 class SessaoTests(unittest.TestCase):
+    def test_visualizacao_de_pedido_pode_ser_retomada(self):
+        windows = {1: ('TForm_Menu', 'INTERSIG'), 2: ('TApplication', 'INTERSIG Vendas'),
+                   3: ('TForm_Rel', 'Pedido N.º 12345')}
+        self.assertEqual(visualizacao_retomavel(windows), (3, '12345'))
+        windows[4] = ('#32770', 'Aviso')
+        self.assertIsNone(visualizacao_retomavel(windows))
+
+    def test_telas_de_edicao_f7_e_relatorios_desconhecidos_ficam_abertos(self):
+        windows = {1: ('TForm_Menu', 'INTERSIG')}
+        for kind, title in (('TForm_SeparPedido', 'Pedido N.º 12345'),
+                            ('TForm_Editar', 'Pedido N.º 12345'),
+                            ('TForm_Rel', 'Relatório de movimentação')):
+            with self.subTest(kind=kind, title=title):
+                self.assertIsNone(visualizacao_retomavel({**windows, 2: (kind, title)}))
+
     def test_reconhece_janela_minimizada_sem_menu_visivel(self):
         self.assertEqual(classificar_janelas([('TApplication', True, True)], False),
                          EstadoSessao.MINIMIZADO)
