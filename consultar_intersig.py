@@ -196,12 +196,20 @@ def recover_numeric_cell(image, bounds, value, pattern):
     return normal if normal == enlarged and re.fullmatch(pattern, normal) else ''
 
 
-def recover_barcode(image, bounds, value):
+def read_isolated_number(cell, scale):
+    from PIL import ImageOps
+
+    enlarged = cell.resize((cell.width * scale, cell.height * scale), Image.Resampling.LANCZOS)
+    tile = ImageOps.expand(enlarged, border=8, fill=255).convert('RGB')
+    return ''.join(''.join(row).replace(' ', '') for row in lines(words(tile)))
+
+
+def recover_barcode(image, bounds, value, sku):
     from PIL import ImageOps
     from importar_pedidos import gtin
 
     value = ''.join(value.split())
-    if gtin(value) or re.fullmatch(r'[0-9]{1,6}', value):
+    if gtin(value) or value == sku:
         return value
 
     cell = image.crop(bounds).convert('L')
@@ -211,9 +219,7 @@ def recover_barcode(image, bounds, value):
     cell = ImageOps.autocontrast(cell)
     readings = []
     for scale in (1, 2):
-        enlarged = cell.resize((cell.width * scale, cell.height * scale), Image.Resampling.LANCZOS)
-        tile = ImageOps.expand(enlarged, border=8, fill=255).convert('RGB')
-        reading = ''.join(word for row in lines(words(tile)) for word in row)
+        reading = read_isolated_number(cell, scale)
         if not gtin(reading):
             return value
         readings.append(reading)
@@ -221,6 +227,19 @@ def recover_barcode(image, bounds, value):
 
 
 F7_COLUMNS = ('ITEM', 'CODIGO', 'CODIGO DE BARRAS', 'REFERENCIA', 'DESCRICAO', 'UN', 'QUANTIDADE')
+QUANTIDADE_F7 = r'(?:\d{1,3}(?:\.\d{3})+|\d+),\d+'
+
+
+def confirm_order_quantity(image, bounds, initial):
+    from PIL import ImageOps
+
+    cell = ImageOps.autocontrast(image.crop(bounds).convert('L'))
+    reread = read_isolated_number(cell, scale=2)
+    if not re.fullmatch(QUANTIDADE_F7, reread):
+        return ''
+    if decimal_br(reread) != decimal_br(initial):
+        return ''
+    return initial
 
 
 def themed_grid_edges(image):
@@ -332,11 +351,12 @@ def order_items(dialog):
             unit = isolated_cell(image, bounds(5), scale=2).strip()
         unit = unit.upper() if unit.upper() in unit_codes else ''
         sku = recover_numeric_cell(image, bounds(1), sku, r'[0-9]{3,10}')
-        quantity_pattern = r'(?:\d{1,3}(?:\.\d{3})+|\d+),\d+'
-        qty = recover_numeric_cell(image, bounds(6), qty.replace(' ', ''), quantity_pattern)
+        qty = recover_numeric_cell(image, bounds(6), qty.replace(' ', ''), QUANTIDADE_F7)
         if not sku or not name or not qty or decimal_br(qty) <= 0:
             raise ConsultaIncompleta(f'SKU ou quantidade ilegível na linha {offset + 1} do F7.')
-        barcode = recover_barcode(image, bounds(2), barcode)
+        if not confirm_order_quantity(image, bounds(6), qty):
+            raise ConsultaIncompleta(f'Quantidade da linha {offset + 1} (SKU {sku}) não confirmada em duas leituras do F7.')
+        barcode = recover_barcode(image, bounds(2), barcode, sku)
         gtin = barcode if re.fullmatch(r'(?:[0-9]{8}|[0-9]{12,14})', barcode) else ''
         items.append(dict(sku=sku, barcode=barcode, gtin=gtin, reference=reference,
                           name=name, unit=unit, qty=qty.replace('.', '').replace(',', '.')))

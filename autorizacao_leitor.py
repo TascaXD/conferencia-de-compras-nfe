@@ -13,6 +13,9 @@ from uuid import uuid4
 from canal_leitor import limite_resposta, nome_canal, pid_do_canal
 
 
+VERSAO_LEITOR = 10
+
+
 class ExecucaoElevada(c.Structure):
     _fields_ = [
         ('cbSize', w.DWORD), ('fMask', w.DWORD), ('hwnd', w.HWND),
@@ -28,12 +31,14 @@ def leitor_instalado():
     if c.windll.shell32.SHGetFolderPathW(None, 0x0026, None, 0, folder):
         raise ValueError('O Windows não localizou a pasta Arquivos de Programas.')
     base = Path(folder.value)
-    pastas = [base / f'ConferenciaComprasLeitor-v{versao}' for versao in (9, 8, 7)]
-    return next((pasta for pasta in pastas if (pasta / 'pythonw.exe').is_file()), pastas[0])
+    for versao in range(VERSAO_LEITOR, 6, -1):
+        pasta = base / f'ConferenciaComprasLeitor-v{versao}'
+        if (pasta / 'pythonw.exe').is_file():
+            return pasta, versao
+    raise ValueError('O leitor autorizado do Intersig ainda precisa ser instalado neste computador.')
 
 
-def iniciar_leitor(canal):
-    pasta = leitor_instalado()
+def iniciar_leitor(canal, pasta):
     executavel = pasta / 'pythonw.exe'
     if not executavel.is_file():
         raise ValueError('O leitor autorizado do Intersig ainda precisa ser instalado neste computador.')
@@ -73,6 +78,11 @@ def aceitar_leitor(pipe, process, cancel, deadline):
 
 
 def consulta_autorizada(request, cancel, on_progress=None):
+    pasta, versao = leitor_instalado()
+    if versao != VERSAO_LEITOR:
+        raise ValueError(f'Leitor autorizado v{versao} instalado. Atualize para v{VERSAO_LEITOR} '
+                         'para conferir as quantidades com dupla leitura do F7.')
+    leitor = f'Leitor autorizado v{versao}'
     identifier = uuid4().hex
     kernel = c.windll.kernel32
     kernel.GetProcessId.argtypes = (w.HANDLE,)
@@ -85,8 +95,8 @@ def consulta_autorizada(request, cancel, on_progress=None):
     handle = None
     try:
         if on_progress:
-            on_progress('Iniciando o leitor do Intersig…')
-        handle = iniciar_leitor(identifier)
+            on_progress(f'Iniciando o leitor do Intersig · {leitor}…')
+        handle = iniciar_leitor(identifier, pasta)
         deadline = monotonic() + 120
         aceitar_leitor(pipe, handle, cancel, deadline)
         channel = PipeConnection(pipe)
@@ -95,7 +105,7 @@ def consulta_autorizada(request, cancel, on_progress=None):
             if pid_do_canal(channel, 'Client') != kernel.GetProcessId(handle):
                 raise ValueError('O Windows não confirmou a identidade do leitor iniciado.')
             if on_progress:
-                on_progress('Buscando pedidos no Intersig…')
+                on_progress(f'Buscando pedidos no Intersig · {leitor}…')
             channel.send_bytes(json.dumps(request, ensure_ascii=True).encode('ascii'))
             while monotonic() < deadline:
                 if cancel and cancel.is_set():
@@ -103,8 +113,8 @@ def consulta_autorizada(request, cancel, on_progress=None):
                 if channel.poll(.15):
                     response = json.loads(channel.recv_bytes(limite_resposta))
                     if 'error' in response:
-                        raise ValueError(response['error'])
-                    return response['source']
+                        raise ValueError(f"{response['error']} ({leitor})")
+                    return {**response['source'], 'reader_notice': leitor}
             raise ValueError('Tempo limite atingido na consulta autorizada ao Intersig.')
     except (EOFError, BrokenPipeError) as error:
         raise ValueError('O leitor autorizado foi fechado durante a consulta.') from error

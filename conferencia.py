@@ -790,7 +790,10 @@ class App:
         def work():
             try:
                 source = live_source(invoice, cancel, progress.put)
-                done.put(summary_report(invoice, source))
+                blocks = summary_report(invoice, source)
+                if source.get('reader_notice'):
+                    blocks.append(('note', source['reader_notice']))
+                done.put(blocks)
             except Exception as error:
                 done.put(failure_report(invoice, error))
 

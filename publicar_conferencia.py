@@ -1,5 +1,6 @@
 """Publica uma versão verificada para o atalho da sessão remota."""
 import argparse
+import json
 import os
 from pathlib import Path
 import re
@@ -7,6 +8,8 @@ from shutil import copyfile, make_archive
 from subprocess import check_output, run
 from tempfile import TemporaryDirectory
 from zipfile import ZipFile
+
+from atualizar_conferencia import MANIFESTO
 
 
 PROJETO = Path(__file__).resolve().parent
@@ -63,6 +66,9 @@ def montar_versao(pasta, commit):
         instalador.write_text(original.replace(procurar, portatil), encoding='utf-8-sig')
         run([str(app / 'python' / 'python.exe'), '-B', '-X', 'utf8', 'verificar_conferencia.py'],
             cwd=app, check=True)
+        manifesto = {arquivo.relative_to(app).as_posix(): arquivo.stat().st_size
+                     for arquivo in app.rglob('*') if arquivo.is_file()}
+        (app / MANIFESTO).write_text(json.dumps(manifesto, sort_keys=True), encoding='utf-8')
         app.rename(pasta)
 
 

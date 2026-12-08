@@ -2,6 +2,7 @@
 import argparse
 from decimal import Decimal
 from io import StringIO
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -10,10 +11,11 @@ from zipfile import ZipFile
 
 from PIL import Image, ImageDraw
 
-from atualizar_conferencia import escolher_versao, instalar_versao, versao_em
+from atualizar_conferencia import ARQUIVOS_MINIMOS, MANIFESTO, escolher_versao, instalar_versao, versao_em
+from autorizacao_leitor import consulta_autorizada
 from conferencia import evaluate, failure_report, read_invoice, report, summary_report
 from consultar_intersig import (ConsultaIncompleta, confirm_separation_header, recover_barcode,
-                              separation_footer_total, separation_grid_geometry)
+                              order_items, separation_footer_total, separation_grid_geometry)
 from importar_pedidos import import_orders, supplier_cnpj_from_report, supplier_relationship
 from origem_intersig import selecionar_vendas
 from sessao_intersig import EstadoSessao, classificar_janelas, visualizacao_retomavel
@@ -39,13 +41,18 @@ class AtualizacaoRemotaTests(unittest.TestCase):
             pacotes = origem / 'pacotes'
             pacotes.mkdir(parents=True)
             (origem / 'atual.txt').write_text(versao, encoding='ascii')
+            arquivos = (*ARQUIVOS_MINIMOS, 'python/Lib/tkinter/__init__.py')
             with ZipFile(pacotes / f'{versao}.zip', 'w') as pacote:
-                for nome in ('python/pythonw.exe', 'python/python314._pth',
-                             'conferencia.py', 'consultar_intersig.py'):
+                for nome in arquivos:
                     pacote.writestr(nome, 'teste')
+                pacote.writestr(MANIFESTO, json.dumps(dict.fromkeys(arquivos, 5)))
             instalada = instalar_versao(origem, cache)
             self.assertEqual(instalada, cache / versao)
             self.assertEqual(versao_em(cache), versao)
+            for nome in ('importar_pedidos.py', 'python/Lib/tkinter/__init__.py'):
+                (instalada / nome).unlink()
+                self.assertEqual(instalar_versao(origem, cache), instalada)
+                self.assertEqual((instalada / nome).read_text(), 'teste')
             invalida = '012345abcdef'
             (origem / 'atual.txt').write_text(invalida, encoding='ascii')
             (pacotes / f'{invalida}.zip').write_bytes(b'corrompido')
@@ -61,17 +68,36 @@ class GradeF7Tests(unittest.TestCase):
         image = Image.new('RGB', (100, 20), 'white')
         image.putpixel((18, 10), (0, 0, 0))
         bounds = (0, 0, 100, 20)
-        incomplete = GTIN[:-2]
+        incomplete = GTIN[:6]
         first = [dict(text=GTIN, x=0, y=0, h=10)]
         different = [dict(text=OTHER_GTIN, x=0, y=0, h=10)]
         with patch('consultar_intersig.words', side_effect=[first, first]):
-            self.assertEqual(recover_barcode(image, bounds, incomplete), GTIN)
+            self.assertEqual(recover_barcode(image, bounds, incomplete, '019209'), GTIN)
         with patch('consultar_intersig.words', side_effect=[first, different]):
-            self.assertEqual(recover_barcode(image, bounds, incomplete), incomplete)
+            self.assertEqual(recover_barcode(image, bounds, incomplete, '019209'), incomplete)
         with patch('consultar_intersig.words') as ocr:
-            self.assertEqual(recover_barcode(image, bounds, '019209'), '019209')
-            self.assertEqual(recover_barcode(image, bounds, OTHER_GTIN), OTHER_GTIN)
+            self.assertEqual(recover_barcode(image, bounds, '019209', '019209'), '019209')
+            self.assertEqual(recover_barcode(image, bounds, OTHER_GTIN, '019209'), OTHER_GTIN)
             ocr.assert_not_called()
+
+    def test_quantidades_trocadas_sao_rejeitadas_mesmo_com_total_correto(self):
+        image = Image.new('RGB', (440, 100), 'white')
+        rows = [['1', '000001', GTIN, '', 'Item A', 'UND', '21,00'],
+                ['2', '000002', OTHER_GTIN, '', 'Item B', 'UND', '12,00']]
+        with (patch('consultar_intersig.children', return_value=[2]),
+              patch('consultar_intersig.capture', return_value=image),
+              patch('consultar_intersig.separation_grid_geometry', return_value=(list(range(0, 441, 55)), 22, 21, 2)),
+              patch('consultar_intersig.confirm_separation_header'),
+              patch('consultar_intersig.read_cells', return_value=rows),
+              patch('consultar_intersig.read_isolated_number', side_effect=['12,00', '21,00']),
+              patch('consultar_intersig.order_quantity_total', return_value=Decimal(33))):
+            with self.assertRaisesRegex(ConsultaIncompleta, 'Quantidade da linha 1 \\(SKU 000001\\)'):
+                order_items(1)
+
+    def test_leitor_autorizado_antigo_precisa_de_atualizacao(self):
+        with patch('autorizacao_leitor.leitor_instalado', return_value=(Path('leitor'), 9)):
+            with self.assertRaisesRegex(ValueError, 'v9 instalado.*v10'):
+                consulta_autorizada({}, None)
 
     def test_grade_com_divisorias_sombreadas_e_colunas_extras(self):
         image = Image.new('RGB', (360, 120), 'white')
