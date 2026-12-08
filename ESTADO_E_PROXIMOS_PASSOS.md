@@ -95,3 +95,10 @@ A operação física segue no ERP. A equipe ajusta pedidos pelo fluxo de estorno
 ## Histórico local com Git
 
 A raiz do repositório é a pasta do app. Registre um commit após validar cada etapa. Use `git log --oneline` para localizar versões e `git revert COMMIT` para desfazer uma alteração já registrada, mantendo o histórico. Notas fiscais e capturas de pedidos ficam fora do Git. A captura local do piloto ACCO continua disponível nesta instalação. A versão do leitor em Arquivos de Programas é instalada separadamente. Para voltar uma alteração no leitor, verifique se a pasta indicada por `leitor_instalado` corresponde à versão de destino.
+
+## Atualização na sessão remota
+
+- A pasta `C:\Users\Master\Documents\Codex\ConferenciaCompras-Atualizacoes` contém o lançador `Abrir Conferencia Remoto.cmd` e as versões publicadas. Na sessão remota, abra o lançador pelo disco **C em DESKTOP-AU768BF**. Um atalho pode apontar para `\\tsclient\C\Users\Master\Documents\Codex\ConferenciaCompras-Atualizacoes\Abrir Conferencia Remoto.cmd` com o redirecionamento de disco ativo.
+- O hook local `post-commit` pode executar `publicar_conferencia.py` após cada commit. O publicador monta o pacote com os arquivos do commit e o Python e Pillow do ZIP portátil base `Conferencia-de-Compras-cf42484.zip`, ao lado do projeto. Mantenha esse ZIP para as próximas publicações. Se precisar republicar manualmente, rode `python publicar_conferencia.py` na pasta do projeto, usando o Python instalado.
+- A publicação roda a verificação offline antes de apontar `atual.txt` para a nova versão. Uma falha preserva a versão ativa. A atualização aparece ao reabrir pelo lançador. O programa em uso continua na pasta da versão anterior.
+- O modo normal roda o leitor da versão publicada. Mudanças no leitor protegido de Arquivos de Programas exigem instalação pelo administrador autorizado no host em que o Vendas exige elevação. O lançador também depende da permissão normal para abrir programas a partir da unidade redirecionada na sessão remota.
