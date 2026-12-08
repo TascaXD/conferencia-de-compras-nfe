@@ -3,6 +3,7 @@ import argparse
 import os
 from pathlib import Path
 import re
+from shutil import copyfile, make_archive
 from subprocess import check_output, run
 from tempfile import TemporaryDirectory
 from zipfile import ZipFile
@@ -11,10 +12,11 @@ from zipfile import ZipFile
 PROJETO = Path(__file__).resolve().parent
 PUBLICACAO = PROJETO.parent / 'ConferenciaCompras-Atualizacoes'
 BASE_PORTATIL = PROJETO.parent / 'Conferencia-de-Compras-cf42484.zip'
+INSTALACAO_REMOTA = ('Atualizar e Abrir.cmd', 'atualizar_conferencia.py')
 CODIGO = (
     'autorizacao_leitor.py', 'canal_leitor.py', 'conferencia.py', 'consultar_intersig.py',
     'importar_pedidos.py', 'Instalar Leitor.ps1', 'leitor_autorizado.py', 'origem_intersig.py', 'preparar_leitor.py',
-    'sessao_intersig.py', 'verificar_conferencia.py', 'bibliotecas',
+    'sessao_intersig.py', 'verificar_conferencia.py', 'bibliotecas', *INSTALACAO_REMOTA,
 )
 ATALHO = r'''@echo off
 setlocal DisableDelayedExpansion
@@ -79,12 +81,23 @@ def publicar(destino):
         montar_versao(pasta, commit)
 
     with TemporaryDirectory(dir=destino) as temp:
-        atalho = Path(temp) / 'Abrir Conferencia Remoto.cmd'
+        temporaria = Path(temp)
+        pacote = destino / 'pacotes' / f'{versao}.zip'
+        pacote.parent.mkdir(exist_ok=True)
+        if not pacote.exists():
+            gerado = make_archive(str(temporaria / versao), 'zip', root_dir=pasta)
+            os.replace(gerado, pacote)
+        for nome in INSTALACAO_REMOTA:
+            arquivo = temporaria / nome
+            copyfile(pasta / nome, arquivo)
+            os.replace(arquivo, destino / nome)
+
+        atalho = temporaria / 'Abrir Conferencia Remoto.cmd'
         atalho.write_text(ATALHO, encoding='ascii')
         entrada = destino / atalho.name
         if not entrada.exists() or entrada.read_bytes() != atalho.read_bytes():
             os.replace(atalho, entrada)
-        ponteiro = Path(temp) / 'atual.txt'
+        ponteiro = temporaria / 'atual.txt'
         ponteiro.write_text(versao + '\n', encoding='ascii')
         if commit_atual() != commit:
             raise ValueError('Há um commit mais recente. A versão ativa foi preservada.')

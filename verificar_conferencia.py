@@ -3,11 +3,14 @@ import argparse
 from decimal import Decimal
 from io import StringIO
 from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
+from zipfile import ZipFile
 
 from PIL import Image, ImageDraw
 
+from atualizar_conferencia import escolher_versao, instalar_versao, versao_em
 from conferencia import evaluate, failure_report, read_invoice, report, summary_report
 from consultar_intersig import (ConsultaIncompleta, confirm_separation_header,
                               separation_footer_total, separation_grid_geometry)
@@ -25,6 +28,32 @@ def gtin_with_check_digit(body):
 GTIN = gtin_with_check_digit('200123456789')
 OTHER_GTIN = gtin_with_check_digit('200123456788')
 INVALID_GTIN = GTIN[:-1] + str((int(GTIN[-1]) + 1) % 10)
+
+
+class AtualizacaoRemotaTests(unittest.TestCase):
+    def test_atualiza_copia_local_e_preserva_anterior_se_pacote_falhar(self):
+        versao = 'abcdef012345'
+        with TemporaryDirectory() as temp:
+            raiz = Path(temp)
+            origem, cache = raiz / 'origem', raiz / 'cache'
+            pacotes = origem / 'pacotes'
+            pacotes.mkdir(parents=True)
+            (origem / 'atual.txt').write_text(versao, encoding='ascii')
+            with ZipFile(pacotes / f'{versao}.zip', 'w') as pacote:
+                for nome in ('python/pythonw.exe', 'python/python314._pth',
+                             'conferencia.py', 'consultar_intersig.py'):
+                    pacote.writestr(nome, 'teste')
+            instalada = instalar_versao(origem, cache)
+            self.assertEqual(instalada, cache / versao)
+            self.assertEqual(versao_em(cache), versao)
+            invalida = '012345abcdef'
+            (origem / 'atual.txt').write_text(invalida, encoding='ascii')
+            (pacotes / f'{invalida}.zip').write_bytes(b'corrompido')
+            escolhida, motivo = escolher_versao(origem, cache, raiz / 'copia inicial')
+            self.assertEqual(escolhida, instalada)
+            self.assertTrue(motivo)
+            self.assertEqual(versao_em(cache), versao)
+            self.assertFalse((cache / invalida).exists())
 
 
 class GradeF7Tests(unittest.TestCase):
