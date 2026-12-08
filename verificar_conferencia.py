@@ -96,8 +96,9 @@ class GradeF7Tests(unittest.TestCase):
 
     def test_leitor_autorizado_antigo_precisa_de_atualizacao(self):
         with patch('autorizacao_leitor.leitor_instalado', return_value=(Path('leitor'), 9)):
-            with self.assertRaisesRegex(ValueError, 'v9 instalado.*v10'):
+            with self.assertRaisesRegex(ValueError, 'Atualize o leitor do Intersig') as error:
                 consulta_autorizada({}, None)
+            self.assertNotRegex(str(error.exception), r'\bv\d+')
 
     def test_grade_com_divisorias_sombreadas_e_colunas_extras(self):
         image = Image.new('RGB', (360, 120), 'white')

@@ -80,9 +80,7 @@ def aceitar_leitor(pipe, process, cancel, deadline):
 def consulta_autorizada(request, cancel, on_progress=None):
     pasta, versao = leitor_instalado()
     if versao != VERSAO_LEITOR:
-        raise ValueError(f'Leitor autorizado v{versao} instalado. Atualize para v{VERSAO_LEITOR} '
-                         'para conferir as quantidades com dupla leitura do F7.')
-    leitor = f'Leitor autorizado v{versao}'
+        raise ValueError('Atualize o leitor do Intersig neste computador para conferir as quantidades do F7.')
     identifier = uuid4().hex
     kernel = c.windll.kernel32
     kernel.GetProcessId.argtypes = (w.HANDLE,)
@@ -95,7 +93,7 @@ def consulta_autorizada(request, cancel, on_progress=None):
     handle = None
     try:
         if on_progress:
-            on_progress(f'Iniciando o leitor do Intersig · {leitor}…')
+            on_progress('Iniciando consulta no Intersig…')
         handle = iniciar_leitor(identifier, pasta)
         deadline = monotonic() + 120
         aceitar_leitor(pipe, handle, cancel, deadline)
@@ -105,7 +103,7 @@ def consulta_autorizada(request, cancel, on_progress=None):
             if pid_do_canal(channel, 'Client') != kernel.GetProcessId(handle):
                 raise ValueError('O Windows não confirmou a identidade do leitor iniciado.')
             if on_progress:
-                on_progress(f'Buscando pedidos no Intersig · {leitor}…')
+                on_progress('Buscando pedidos no Intersig…')
             channel.send_bytes(json.dumps(request, ensure_ascii=True).encode('ascii'))
             while monotonic() < deadline:
                 if cancel and cancel.is_set():
@@ -113,8 +111,8 @@ def consulta_autorizada(request, cancel, on_progress=None):
                 if channel.poll(.15):
                     response = json.loads(channel.recv_bytes(limite_resposta))
                     if 'error' in response:
-                        raise ValueError(f"{response['error']} ({leitor})")
-                    return {**response['source'], 'reader_notice': leitor}
+                        raise ValueError(response['error'])
+                    return response['source']
             raise ValueError('Tempo limite atingido na consulta autorizada ao Intersig.')
     except (EOFError, BrokenPipeError) as error:
         raise ValueError('O leitor autorizado foi fechado durante a consulta.') from error
