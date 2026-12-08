@@ -17,7 +17,7 @@ try {
     $expected = 'HASH_PLACEHOLDER'
     $base = [Environment]::GetFolderPath([Environment+SpecialFolder]::ProgramFiles)
     if ([string]::IsNullOrWhiteSpace($base)) { exit 21 }
-    $target = Join-Path $base 'ConferenciaComprasLeitor-v7'
+    $target = Join-Path $base 'ConferenciaComprasLeitor-v8'
     if (Test-Path -LiteralPath $target) { exit 22 }
     Add-Type -AssemblyName System.IO.Compression
     Add-Type -AssemblyName System.IO.Compression.FileSystem

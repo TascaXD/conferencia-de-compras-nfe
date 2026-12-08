@@ -4,8 +4,13 @@ from decimal import Decimal
 from io import StringIO
 from pathlib import Path
 import unittest
+from unittest.mock import patch
+
+from PIL import Image, ImageDraw
 
 from conferencia import evaluate, failure_report, read_invoice, report, summary_report
+from consultar_intersig import (ConsultaIncompleta, confirm_separation_header,
+                              separation_footer_total, separation_grid_geometry)
 from importar_pedidos import import_orders, supplier_cnpj_from_report, supplier_relationship
 from origem_intersig import selecionar_vendas
 from sessao_intersig import EstadoSessao, classificar_janelas, visualizacao_retomavel
@@ -20,6 +25,42 @@ def gtin_with_check_digit(body):
 GTIN = gtin_with_check_digit('200123456789')
 OTHER_GTIN = gtin_with_check_digit('200123456788')
 INVALID_GTIN = GTIN[:-1] + str((int(GTIN[-1]) + 1) % 10)
+
+
+class GradeF7Tests(unittest.TestCase):
+    def test_grade_com_divisorias_sombreadas_e_colunas_extras(self):
+        image = Image.new('RGB', (360, 120), 'white')
+        draw = ImageDraw.Draw(image)
+        edges = list(range(10, 350, 34))
+        for x in edges:
+            draw.line((x, 1, x, 21), fill=(128, 128, 128))
+            draw.line((x + 2, 1, x + 2, 21), fill=(248, 248, 248))
+        draw.line((0, 22, 359, 22), fill=(120, 120, 120))
+        for y in (43, 64, 85):
+            draw.line((0, y, 359, y), fill=(192, 192, 192))
+        self.assertEqual(separation_grid_geometry(image), (edges, 22, 21, 3))
+
+    def test_quantidade_precisa_de_cabecalho_na_celula_correta(self):
+        image = Image.new('RGB', (440, 65), 'white')
+        edges = list(range(0, 441, 55))
+        labels = ['Item', 'Código', 'Código de barras', 'Referência', 'Descrição', 'Un.', 'Quantidade']
+        words = [dict(text=label, x=2 * (edges[i] + 2)) for i, label in enumerate(labels)]
+        with patch('consultar_intersig.words', return_value=words):
+            confirm_separation_header(image, edges, 22)
+            words[-1]['x'] = 2 * (edges[7] + 2)
+            with self.assertRaisesRegex(ConsultaIncompleta, 'ordem das colunas'):
+                confirm_separation_header(image, edges, 22)
+
+    def test_total_localizado_pelo_rotulo_ignora_quantidade_e_nao_separados(self):
+        data = [dict(text=word, x=600 + 45 * i, y=20, h=22, width=42) for i, word in
+                enumerate('Qtde. de produtos do pedido'.split())]
+        data.extend([dict(text='12,00', x=120, y=66, h=40, width=60),
+                     dict(text='36,00', x=700, y=66, h=40, width=60),
+                     dict(text='9,00', x=1150, y=66, h=40, width=60)])
+        self.assertEqual(separation_footer_total(data), Decimal('36.00'))
+        del data[-2]
+        with self.assertRaisesRegex(ConsultaIncompleta, 'confirmar a quantidade total'):
+            separation_footer_total(data)
 
 
 class OrigemIntersigTests(unittest.TestCase):

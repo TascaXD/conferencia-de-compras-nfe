@@ -103,21 +103,26 @@ def words(image):
         if engine is None:
             raise ConsultaIncompleta('O Windows não tem um idioma de reconhecimento de texto disponível.')
         result = await engine.recognize_async(bitmap)
-        return [dict(text=w.text,x=w.bounding_rect.x,y=w.bounding_rect.y,h=w.bounding_rect.height)
+        return [dict(text=w.text,x=w.bounding_rect.x,y=w.bounding_rect.y,h=w.bounding_rect.height,
+                     width=w.bounding_rect.width)
                 for line in result.lines for w in line.words]
 
     with BytesIO() as buffer:
         image.resize((image.width * 2, image.height * 2), Image.Resampling.LANCZOS).save(buffer, 'PNG')
         return asyncio.run(recognize(buffer.getvalue()))
 
-def lines(data):
+def positioned_lines(data):
     rows=[]
     for word in sorted(data,key=lambda v:v['y']+v['h']/2):
         y=(word['y']+word['h']/2)/2
         if not rows or y-rows[-1][0]>5:
             rows.append((y,[]))
         rows[-1][1].append(word)
-    return [[v['text'] for v in sorted(row,key=lambda v:v['x'])] for _,row in rows]
+    return [sorted(row, key=lambda word: word['x']) for _, row in rows]
+
+
+def lines(data):
+    return [[word['text'] for word in row] for row in positioned_lines(data)]
 
 def key(h,k):
     u.SendMessageW(h,256,k,0)
@@ -191,6 +196,20 @@ def recover_numeric_cell(image, bounds, value, pattern):
     return normal if normal == enlarged and re.fullmatch(pattern, normal) else ''
 
 
+F7_COLUMNS = ('ITEM', 'CODIGO', 'CODIGO DE BARRAS', 'REFERENCIA', 'DESCRICAO', 'UN', 'QUANTIDADE')
+
+
+def themed_grid_edges(image):
+    """Find the dividers spanning the first rows of the beveled Windows header."""
+    divider = (128, 128, 128)
+    edges = []
+    for x in range(5, image.width - 5):
+        if all(image.getpixel((x, y)) == divider for y in range(3, 6)):
+            if not edges or x - edges[-1] > 4:
+                edges.append(x)
+    return edges
+
+
 def separation_grid_geometry(image):
     edges = []
     for x in range(5, image.width - 5):
@@ -199,6 +218,8 @@ def separation_grid_geometry(image):
                 and (not edges or x - edges[-1] > 4)):
             edges.append(x)
     if len(edges) != 13:
+        edges = themed_grid_edges(image) if image.height >= 6 else []
+    if len(edges) < len(F7_COLUMNS) + 1:
         raise ConsultaIncompleta('As colunas da grade F7 não foram reconhecidas.')
     probes = [edges[i] + 3 for i in (2, 3, 4, 5, 6)]
 
@@ -218,27 +239,54 @@ def separation_grid_geometry(image):
     return edges, start, height, len(borders)
 
 
+def confirm_separation_header(image, edges, start):
+    header = words(image.crop((0, 0, image.width, start)))
+    for index, expected in enumerate(F7_COLUMNS):
+        left, right = edges[index:index + 2]
+        cell = [word for word in header if left <= word['x'] / 2 < right]
+        label = clean(' '.join(word['text'] for word in sorted(cell, key=lambda word: word['x'])))
+        if label != expected:
+            raise ConsultaIncompleta('A ordem das colunas da grade F7 não foi confirmada.')
+
+
+def separation_footer_total(data):
+    rows = positioned_lines(data)
+    labels = []
+    for row in rows:
+        for i in range(len(row) - 4):
+            label = row[i:i + 5]
+            if clean(' '.join(word['text'] for word in label)) == 'QTDE DE PRODUTOS DO PEDIDO':
+                labels.append(label)
+    if len(labels) != 1:
+        raise ConsultaIncompleta('O total de produtos do pedido não ficou legível no F7.')
+    first, *_, last = labels[0]
+    height = max(word['h'] for word in labels[0])
+    left = first['x']
+    right = last['x'] + last['width'] + 5 * height
+    top = max(word['y'] + word['h'] for word in labels[0])
+    values = []
+    for row in rows:
+        value = ''.join(word['text'] for word in row if left <= word['x'] < right
+                        and top <= word['y'] < top + 4 * height)
+        if re.fullmatch(r'(?:\d{1,3}(?:\.\d{3})+|\d+),\d+', value):
+            values.append(decimal_br(value))
+    if len(values) != 1:
+        raise ConsultaIncompleta('Não foi possível confirmar a quantidade total do pedido no F7.')
+    return values[0]
+
+
 def order_quantity_total(dialog, grid):
     bounds = rect(dialog)
     top = rect(grid).bottom - bounds.top
     panel = capture(dialog).crop((0, top, bounds.right - bounds.left, bounds.bottom - bounds.top))
-    rows = [' '.join(row) for row in lines(words(panel))]
-    labels = [i for i, line in enumerate(rows[:-1]) if 'QTDE DE PRODUTOS DO PEDIDO' in clean(line)]
-    if len(labels) != 1:
-        raise ConsultaIncompleta('O total de produtos do pedido não ficou legível no F7.')
-    value = re.match(r'((?:\d{1,3}(?:\.\d{3})+|\d+)\s*,\s*\d+)(?:\s|$)', rows[labels[0] + 1])
-    if not value:
-        raise ConsultaIncompleta('Não foi possível confirmar a quantidade total do pedido no F7.')
-    return decimal_br(value[1].replace(' ', ''))
+    return separation_footer_total(words(panel))
 
 
 def order_items(dialog):
     grid = one(children(dialog, 'TAdvStringGrid'), 'A grade de produtos do F7 não foi identificada.')
     image = capture(grid)
     edges, start, height, count = separation_grid_geometry(image)
-    header = clean(' '.join(token for row in lines(words(image.crop((0, 0, image.width, start)))) for token in row))
-    if not re.search(r'\bITEM CODIGO CODIGO DE BARRAS REFERENCIA DESCRICAO UN QUANTIDADE\b', header):
-        raise ConsultaIncompleta('A ordem das colunas da grade F7 não foi confirmada.')
+    confirm_separation_header(image, edges, start)
 
     items = []
     unit_codes = {'UN', 'UND', 'UNID', 'MT', 'MTS', 'M', 'CM', 'MM', 'CX', 'PCT', 'PC', 'PÇ',
