@@ -36,6 +36,14 @@ O teste ao vivo da NF-e 913636 exibiu apenas os dois adaptadores na seção de i
 
 Os testes ao vivo usaram comandos locais pontuais autorizados pelo Windows, direcionados aos controles do Intersig. O **Computer Use** detectou o processo elevado, mas não disponibilizou sua janela. O executor comum roda com nível de integridade diferente. Captura direta da grade com o leitor comum falhou em um teste, e a confirmação pelos controles funcionou. A primeira consulta da NF-e 28652 confirmou o bloqueio entre o leitor comum e o Intersig elevado. A instalação do leitor autorizado resolveu esse bloqueio no teste da seção abaixo.
 
+## Vendas local, RemoteApp e Área de Trabalho Remota
+
+- [origem_intersig.py](origem_intersig.py) procura o `VENDAS.exe` na sessão do Windows em que o Conferência de Compras está rodando. Quando o conferidor e o Vendas rodam juntos dentro de uma sessão remota, a consulta segue pelo leitor de sempre. A instalação e o fluxo completo no host remoto ainda precisam de validação.
+- A janela `RAIL_WINDOW` com título `INTERSIG Vendas` identifica o RemoteApp no cliente. Nesse caso, o aviso orienta abrir o conferidor dentro da sessão que executa o Vendas. Se a pessoa pretende usar o Vendas local, pode fechar o RemoteApp e clicar em **Continuar** para reutilizar o XML. A preferência por interromper evita consultar o Vendas local por engano com as duas origens abertas.
+- Uma janela do cliente clássico de Área de Trabalho Remota pode ser detectada. De fora, o aviso é condicional, pois o conteúdo da outra sessão não é visível como janelas locais. Dentro da sessão, o Vendas é encontrado pelo processo da própria sessão.
+- No RemoteApp observado, a janela local não apresentou controles internos do ERP e a leitura de imagem em segundo plano pelo `PrintWindow` falhou. Para manter a consulta de F3 e F7 em segundo plano, o próximo teste é abrir o conferidor na mesma sessão do Vendas. Para usuários que só recebem programas publicados, a alternativa é publicar o conferidor no mesmo ambiente e verificar que ambos compartilham a sessão.
+- A interface foi testada com o RemoteApp aberto e confirmou o aviso ao selecionar a NF-e. **Continuar** reutilizou a mesma nota.
+
 ## Onde continuar no código
 
 - [Abrir Conferencia.cmd](<Abrir Conferencia.cmd>) é o lançador do atalho da Área de Trabalho. [conferencia.py](conferencia.py) contém a interface, a leitura da NF-e, a comparação e o relatório.

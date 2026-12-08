@@ -7,6 +7,7 @@ import unittest
 
 from conferencia import evaluate, failure_report, read_invoice, report, summary_report
 from importar_pedidos import import_orders, supplier_cnpj_from_report, supplier_relationship
+from origem_intersig import selecionar_vendas
 from sessao_intersig import EstadoSessao, classificar_janelas, visualizacao_retomavel
 
 
@@ -19,6 +20,33 @@ def gtin_with_check_digit(body):
 GTIN = gtin_with_check_digit('200123456789')
 OTHER_GTIN = gtin_with_check_digit('200123456788')
 INVALID_GTIN = GTIN[:-1] + str((int(GTIN[-1]) + 1) % 10)
+
+
+class OrigemIntersigTests(unittest.TestCase):
+    def test_remoteapp_identificado_antes_de_selecionar_vendas_local(self):
+        janelas = [('RAIL_WINDOW', 'INTERSIG Vendas (Client/Server) (servidor.exemplo)')]
+
+        def vendas_local():
+            self.fail('A janela remota já identifica que a origem exige confirmação.')
+
+        with self.assertRaisesRegex(ValueError, 'INTERSIG RemoteApp detectado'):
+            selecionar_vendas(janelas, vendas_local)
+
+    def test_janela_remota_de_outro_app_nao_interfere_no_vendas(self):
+        janelas = [('RAIL_WINDOW', 'Editor de texto'), ('Chrome_WidgetWin_1', 'INTERSIG Vendas')]
+        self.assertEqual(selecionar_vendas(janelas, lambda: [123]), 123)
+
+    def test_area_de_trabalho_remota_sem_vendas_nesta_sessao(self):
+        janelas = [('TscShellContainerClass', 'Conexão de Área de Trabalho Remota')]
+        with self.assertRaisesRegex(ValueError, 'Se o Vendas estiver nela'):
+            selecionar_vendas(janelas, lambda: [])
+        self.assertEqual(selecionar_vendas(janelas, lambda: [123]), 123)
+
+    def test_vendas_fechado_ou_com_duas_instancias(self):
+        with self.assertRaisesRegex(ValueError, 'fechado nesta sessão'):
+            selecionar_vendas([], lambda: [])
+        with self.assertRaisesRegex(ValueError, 'mais de uma sessão'):
+            selecionar_vendas([], lambda: [123, 456])
 
 
 class ConferenciaTests(unittest.TestCase):

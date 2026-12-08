@@ -680,18 +680,12 @@ def live_source(invoice, cancel=None, on_progress=None):
     import sys
     import tempfile
     from time import monotonic
-    process = subprocess.run(['tasklist', '/FI', 'IMAGENAME eq VENDAS.exe', '/FO', 'CSV', '/NH'],
-                             capture_output=True, timeout=8, creationflags=subprocess.CREATE_NO_WINDOW)
-    if process.returncode:
-        raise ValueError('O Windows não conseguiu verificar se o Intersig está aberto.')
-    import csv
-    processes = [row for row in csv.reader(process.stdout.decode('mbcs', 'replace').splitlines())
-                 if len(row) > 1 and row[0].lower() == 'vendas.exe']
-    if not processes:
-        raise ValueError('O Intersig está fechado. Abra-o, faça login e tente novamente.')
-    if len(processes) != 1:
-        raise ValueError('Há mais de uma sessão do Intersig. Deixe apenas a sessão da conferência aberta.')
-    request = dict(pid=int(processes[0][1]), invoice={
+    from origem_intersig import identificar_vendas
+
+    if cancel is not None and cancel.is_set():
+        raise ValueError('Consulta cancelada.')
+    pid = identificar_vendas()
+    request = dict(pid=pid, invoice={
         key: invoice[key] for key in ('key', 'supplier', 'cnpj')})
     with tempfile.TemporaryDirectory() as directory:
         result = Path(directory) / 'resultado.json'
@@ -699,7 +693,7 @@ def live_source(invoice, cancel=None, on_progress=None):
         if cancel is not None and cancel.is_set():
             raise ValueError('Consulta cancelada.')
         reader = [sys.executable, '-I', '-B', str(ROOT / 'consultar_intersig.py'),
-                  processes[0][1], json.dumps(request["invoice"], ensure_ascii=True), str(result)]
+                  str(pid), json.dumps(request["invoice"], ensure_ascii=True), str(result)]
         with subprocess.Popen(reader, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                               creationflags=subprocess.CREATE_NO_WINDOW) as worker:
             deadline = monotonic() + 120
