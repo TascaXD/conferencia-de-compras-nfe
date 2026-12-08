@@ -9,6 +9,15 @@ def cnpj(value):
     return text if re.fullmatch(r'[0-9]{14}', text) else ''
 
 
+def gtin(value):
+    value = str(value or '').strip()
+    if not re.fullmatch(r'[0-9]{8}|[0-9]{12,14}', value) or not int(value):
+        return ''
+    weighted = sum(int(digit) * (3 if i % 2 == 0 else 1)
+                   for i, digit in enumerate(reversed(value[:-1])))
+    return value.zfill(14) if (weighted + int(value[-1])) % 10 == 0 else ''
+
+
 def supplier_relationship(invoice_cnpj, order_cnpj):
     invoice_identity = cnpj(invoice_cnpj)
     order_identity = cnpj(order_cnpj)

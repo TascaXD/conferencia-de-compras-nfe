@@ -10,7 +10,7 @@ from tkinter import filedialog, messagebox, ttk
 from typing import NamedTuple
 import unicodedata
 import xml.etree.ElementTree as ET
-from importar_pedidos import cnpj, import_orders, supplier_relationship
+from importar_pedidos import cnpj, gtin, import_orders, supplier_relationship
 
 
 ROOT = Path(__file__).resolve().parent
@@ -24,15 +24,6 @@ def text_key(value):
     folded = unicodedata.normalize('NFKD', cleaned.replace('C/', 'COM ').replace('S/', 'SEM '))
     return ' '.join(ALIASES.get(word, word) for word in
                     re.findall('[A-Z0-9]+', folded.encode('ascii', 'ignore').decode()))
-
-
-def gtin(value):
-    value = str(value or '').strip()
-    if not re.fullmatch(r'[0-9]{8}|[0-9]{12,14}', value) or not int(value):
-        return ''
-    weighted = sum(int(digit) * (3 if i % 2 == 0 else 1)
-                   for i, digit in enumerate(reversed(value[:-1])))
-    return value.zfill(14) if (weighted + int(value[-1])) % 10 == 0 else ''
 
 
 def query_terms(description):

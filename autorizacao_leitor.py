@@ -28,11 +28,8 @@ def leitor_instalado():
     if c.windll.shell32.SHGetFolderPathW(None, 0x0026, None, 0, folder):
         raise ValueError('O Windows não localizou a pasta Arquivos de Programas.')
     base = Path(folder.value)
-    atual = base / 'ConferenciaComprasLeitor-v8'
-    anterior = base / 'ConferenciaComprasLeitor-v7'
-    if not (atual / 'pythonw.exe').is_file() and (anterior / 'pythonw.exe').is_file():
-        return anterior
-    return atual
+    pastas = [base / f'ConferenciaComprasLeitor-v{versao}' for versao in (9, 8, 7)]
+    return next((pasta for pasta in pastas if (pasta / 'pythonw.exe').is_file()), pastas[0])
 
 
 def iniciar_leitor(canal):

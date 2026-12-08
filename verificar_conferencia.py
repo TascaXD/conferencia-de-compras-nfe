@@ -12,7 +12,7 @@ from PIL import Image, ImageDraw
 
 from atualizar_conferencia import escolher_versao, instalar_versao, versao_em
 from conferencia import evaluate, failure_report, read_invoice, report, summary_report
-from consultar_intersig import (ConsultaIncompleta, confirm_separation_header,
+from consultar_intersig import (ConsultaIncompleta, confirm_separation_header, recover_barcode,
                               separation_footer_total, separation_grid_geometry)
 from importar_pedidos import import_orders, supplier_cnpj_from_report, supplier_relationship
 from origem_intersig import selecionar_vendas
@@ -57,6 +57,22 @@ class AtualizacaoRemotaTests(unittest.TestCase):
 
 
 class GradeF7Tests(unittest.TestCase):
+    def test_codigo_de_barras_recuperado_so_com_duas_leituras_validas_iguais(self):
+        image = Image.new('RGB', (100, 20), 'white')
+        image.putpixel((18, 10), (0, 0, 0))
+        bounds = (0, 0, 100, 20)
+        incomplete = GTIN[:-2]
+        first = [dict(text=GTIN, x=0, y=0, h=10)]
+        different = [dict(text=OTHER_GTIN, x=0, y=0, h=10)]
+        with patch('consultar_intersig.words', side_effect=[first, first]):
+            self.assertEqual(recover_barcode(image, bounds, incomplete), GTIN)
+        with patch('consultar_intersig.words', side_effect=[first, different]):
+            self.assertEqual(recover_barcode(image, bounds, incomplete), incomplete)
+        with patch('consultar_intersig.words') as ocr:
+            self.assertEqual(recover_barcode(image, bounds, '019209'), '019209')
+            self.assertEqual(recover_barcode(image, bounds, OTHER_GTIN), OTHER_GTIN)
+            ocr.assert_not_called()
+
     def test_grade_com_divisorias_sombreadas_e_colunas_extras(self):
         image = Image.new('RGB', (360, 120), 'white')
         draw = ImageDraw.Draw(image)
