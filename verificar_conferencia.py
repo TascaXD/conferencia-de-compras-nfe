@@ -699,9 +699,10 @@ class EstabelecimentoTests(unittest.TestCase):
         self.source = order_source(self.invoice, [self.order, unreadable], '')
         self.assertFalse(self.source['complete'])
         rendered = self.display()
-        self.assertIn('Conferência incompleta', rendered)
+        self.assertNotIn('Conferência incompleta', rendered)
         self.assertIn('Pedido 100 · Matriz', rendered)
-        self.assertIn('Pedido 200 · itens sem conferência no F7', rendered)
+        self.assertNotIn('Pedido 200', rendered)
+        self.assertIn('Conferir CNPJ', rendered)
         self.assertNotIn('Ajustar quantidade', rendered)
 
     def test_referencia_alfanumerica_precisa_ser_o_modelo_completo(self):

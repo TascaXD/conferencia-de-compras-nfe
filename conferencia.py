@@ -554,7 +554,7 @@ def group_related_invoice_lines(matches):
 def related_order_blocks(invoice, source, assigned_lines=()):
     related = source.get('related_orders', [])
     if not related:
-        return [], set()
+        return [], set(), False
     if not invoice['key'] or source.get('invoice_key') != invoice['key']:
         raise ValueError('Os pedidos de outro estabelecimento são de outra NF-e.')
 
@@ -622,15 +622,19 @@ def related_order_blocks(invoice, source, assigned_lines=()):
         for order in unreadable_orders:
             blocks.append(('action', f'Pedido {order["id"]} · itens sem conferência no F7. {order["items_error"]}'))
         shown_lines.update(unresolved)
-    return blocks, shown_lines
+    all_located = bool(invoice_items) and all(len(orders_by_line[item['line']]) == 1 for item in invoice_items)
+    return blocks, shown_lines, all_located
 
 
 def summary_report(invoice, source):
     title = ('title', f'NF-e {invoice["number"]}')
     results, actions, notes, _, provisional = evaluate_with_differences(invoice, source)
     assigned_lines = {item['line'] for item, _, _, _ in results if item.get('matched_order')}
-    related, shown_lines = related_order_blocks(invoice, source, assigned_lines)
+    related, shown_lines, all_located = related_order_blocks(invoice, source, assigned_lines)
     if results and results[0][2] == 'Consulta incompleta' and (source['orders'] or not source['complete']):
+        if all_located and any(order.get('priority_unreadable') for order in
+                               (*source['orders'], *source.get('related_orders', []))):
+            return [title] + related
         return [title, ('heading', 'Conferência incompleta')] + [
             ('body', detail) for detail in (source.get('catalog_notes') or notes)] + related
     if not source['orders'] and not related:
