@@ -774,13 +774,28 @@ def query_invoice(invoice):
     edit = one([h for width, h in widths if width == largest],
                'O campo de busca do fornecedor não foi identificado.')
     grid = one(children(form, 'TDBGrid'), 'A grade de pedidos não foi identificada.')
+    found_orders = {}
+    search_error = ''
     for mode in ('Razão Social', 'Fantasia'):
-        choose_radio(form, mode)
-        entries = search_order_list(form, grid, edit, search)
-        if entries:
-            source = read_invoice_orders(invoice, entries, main, edit, grid, search)
-            if source['orders'] or source['related_orders']:
-                return source
+        try:
+            choose_radio(form, mode)
+            entries = search_order_list(form, grid, edit, search)
+            captured = read_invoice_orders(invoice, entries, main, edit, grid, search)
+        except ConsultaIncompleta as error:
+            if not found_orders:
+                raise
+            search_error = f'Busca pelo nome fantasia incompleta. {error}'
+            break
+        for order in captured:
+            number = order['id'].lstrip('0')
+            previous = found_orders.get(number)
+            if previous and previous['supplier_cnpj'] != order['supplier_cnpj']:
+                raise ConsultaIncompleta(f'O CNPJ lido para o pedido {number} mudou entre as consultas.')
+            found_orders[number] = order
+        if any(order['items'] for order in found_orders.values()):
+            break
+    if found_orders:
+        return order_source(invoice, found_orders.values(), search_error)
     raise ConsultaIncompleta(f'Nenhum pedido do fornecedor foi confirmado pela busca por “{search}” '
                              'na razão social ou no nome fantasia. No cadastro de produtos, use F7 '
                              'e consulte Comprado (Pedidos de Compra).')
@@ -800,34 +815,41 @@ def search_order_list(form, grid, edit, search):
 def read_invoice_orders(invoice, entries, main, edit, grid, search):
     from importar_pedidos import supplier_relationship
 
-    orders, related_orders, notes = [], [], []
-    complete = True
+    captured = []
     for index, number, branch, _ in prioritize_orders(entries, invoice):
         if control_text(edit) != search or not u.IsWindowEnabled(main):
             raise ConsultaIncompleta('A tela do Intersig mudou durante a consulta.')
         identity = supplier_in_matricial(grid, index, number)
         relationship = supplier_relationship(invoice['cnpj'], identity)
         if relationship == 'unrelated':
-            notes.append(f'Pedido {number} descartado: CNPJ do fornecedor difere da NF-e.')
             continue
         order = dict(id=number, branch=branch, supplier_cnpj=identity, items=[])
         try:
             order['items'] = view_order_items(grid, index, number)
         except ConsultaIncompleta as error:
-            if relationship == 'exact':
-                complete = False
-                notes.append(f'Pedido {number} · {error}')
-            else:
-                order['items_error'] = str(error)
-        if relationship == 'exact':
+            order['items_error'] = str(error)
+        captured.append(order)
+    return captured
+
+
+def order_source(invoice, captured, search_error):
+    from importar_pedidos import cnpj
+
+    orders, related_orders, notes = [], [], []
+    for order in captured:
+        if order['supplier_cnpj'] == cnpj(invoice['cnpj']):
             orders.append(order)
+            if order.get('items_error'):
+                notes.append(f'Pedido {order["id"]} · {order["items_error"]}')
         else:
             related_orders.append(order)
-    if not complete:
+    if notes:
         notes.insert(0, 'Pedidos com CNPJ confirmado: ' + ', '.join(order['id'] for order in orders) + '.')
+    if search_error:
+        notes.append(search_error)
     return dict(invoice_key=invoice['key'], supplier_cnpj=orders[0]['supplier_cnpj'] if orders else '',
                 orders=orders, related_orders=related_orders, branches=DESTINATION_BRANCHES,
-                complete=complete, catalog_notes=notes)
+                complete=not notes, catalog_notes=notes)
 
 
 if __name__=='__main__':

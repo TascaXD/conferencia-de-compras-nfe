@@ -35,20 +35,29 @@ INVALID_GTIN = GTIN[:-1] + str((int(GTIN[-1]) + 1) % 10)
 
 class PrioridadeDePedidosTests(unittest.TestCase):
     def test_busca_nome_fantasia_quando_razao_social_nao_retorna_pedidos(self):
+        for first in ([], [dict(id='54321', supplier_cnpj='12345678000222', branch='Matriz',
+                                 items=[], items_error='Grade ilegível')]):
+            with self.subTest(first=first):
+                self.check_fantasy_fallback(first)
+
+    def check_fantasy_fallback(self, first):
         import consultar_intersig as reader
 
         bounds = type('Rect', (), {'left': 0, 'right': 100})()
         entries = [(0, '12345', 'FILIAL SC', None)]
-        source = {'orders': [{'id': '12345'}], 'related_orders': []}
+        first_entries = [(0, '54321', 'Matriz', None)] if first else []
+        order = dict(id='12345', supplier_cnpj='12345678000111', branch='FILIAL SC', items=[{'sku': '000001'}])
         with (patch.object(reader, 'ready_menu', return_value=1),
               patch.object(reader, 'forms', return_value=[2]),
               patch.object(reader, 'choose_radio') as radio,
               patch.object(reader, 'children', side_effect=[[3], [4]]),
               patch.object(reader, 'rect', return_value=bounds),
               patch.object(reader.u, 'IsWindowEnabled', return_value=True),
-              patch.object(reader, 'search_order_list', side_effect=[[], entries]) as search,
-              patch.object(reader, 'read_invoice_orders', return_value=source) as verify):
-            self.assertEqual(query_invoice(dict(supplier='Fornecedor Teste', cnpj='12345678000111', key='teste')), source)
+              patch.object(reader, 'search_order_list', side_effect=[first_entries, entries]) as search,
+              patch.object(reader, 'read_invoice_orders', side_effect=[first, [order]]) as verify):
+            source = query_invoice(dict(supplier='Fornecedor Teste', cnpj='12345678000111', key='teste'))
+            self.assertEqual(source['orders'], [order])
+            self.assertEqual(source['related_orders'], first)
             self.assertEqual([call.args[1] for call in radio.call_args_list], ['Pedidos', 'Razão Social', 'Fantasia'])
             self.assertEqual(search.call_count, 2)
             self.assertEqual(verify.call_args.args[1], entries)
@@ -152,10 +161,12 @@ class GradeF7Tests(unittest.TestCase):
                 order_items(1)
 
     def test_leitor_autorizado_antigo_precisa_de_atualizacao(self):
-        with patch('autorizacao_leitor.leitor_instalado', return_value=(Path('leitor'), 9)):
-            with self.assertRaisesRegex(ValueError, 'Atualize o leitor do Intersig') as error:
-                consulta_autorizada({}, None)
-            self.assertNotRegex(str(error.exception), r'\bv\d+')
+        for version in (9, 10, 11, 12, 13):
+            with self.subTest(version=version), patch('autorizacao_leitor.leitor_instalado',
+                                                      return_value=(Path('leitor'), version)):
+                with self.assertRaisesRegex(ValueError, 'Instalar Leitor.ps1') as error:
+                    consulta_autorizada({}, None)
+                self.assertNotRegex(str(error.exception), r'\bv\d+')
 
     def test_grade_com_divisorias_sombreadas_e_colunas_extras(self):
         image = Image.new('RGB', (360, 120), 'white')
@@ -602,6 +613,23 @@ class EstabelecimentoTests(unittest.TestCase):
         self.assertIn('Quantidades · NF-e 9 UN · pedido 10 UND', rendered)
         self.assertIn('Conferir unidade · NF-e 1 CX · pedido 10 UND', rendered)
         self.assertNotIn('Item não localizado', rendered)
+        self.assertNotIn('Ajustar quantidade', rendered)
+
+    def test_pedido_de_outro_estabelecimento_ilegivel_nao_some_do_resumo(self):
+        self.order.update(items=[], items_error='Grade de produtos ilegível.')
+        rendered = self.display()
+        self.assertIn('Pedido 100 · itens sem conferência no F7', rendered)
+        self.assertIn('Grade de produtos ilegível', rendered)
+        self.assertNotIn('Nenhum pedido', rendered)
+        self.assertNotIn('Item não localizado', rendered)
+
+    def test_pedidos_de_outro_estabelecimento_com_mesmo_gtin_sao_alternativas(self):
+        self.order['items'][0]['gtin'] = GTIN
+        self.source['related_orders'].append(dict(self.order, id='200'))
+        rendered = self.display()
+        self.assertIn('Pedidos candidatos: 100, 200.', rendered)
+        self.assertEqual(rendered.count('180 MT'), 1)
+        self.assertNotIn('Quantidades ·', rendered)
         self.assertNotIn('Ajustar quantidade', rendered)
 
     def test_referencia_alfanumerica_precisa_ser_o_modelo_completo(self):

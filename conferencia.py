@@ -596,21 +596,37 @@ def related_order_blocks(invoice, source, assigned_lines=()):
 
     invoice_items = [item for item in invoice['items'] if item['line'] not in assigned_lines]
     matches_by_order = []
-    identified_lines = set()
+    orders_by_line = defaultdict(dict)
+    unreadable_orders = []
     for order in related:
         if supplier_relationship(invoice['cnpj'], order['supplier_cnpj']) != 'related':
             raise ValueError(f'O CNPJ do pedido {order["id"]} não pertence à mesma raiz da NF-e.')
-        products = [(row, status, item) for row in group_order_items(order['items'])
-                    for status, item in group_related_invoice_lines(related_products(row, invoice_items))]
-        identified_lines.update(line for _, status, item in products if status != 'Produto divergente'
-                                for line in item['lines'])
+        products = [(row, related_products(row, invoice_items)) for row in group_order_items(order['items'])]
+        for row, matches in products:
+            for status, item in matches:
+                if status != 'Produto divergente':
+                    orders_by_line[item['line']].setdefault(order['id'], set()).add(row['sku'])
         matches_by_order.append((order, products))
+        if order.get('items_error'):
+            unreadable_orders.append(order)
 
     blocks = []
     shown_lines = set()
+    for item in invoice_items:
+        options = orders_by_line[item['line']]
+        if len(options) > 1:
+            shown_lines.add(item['line'])
+            skus = ', '.join(sorted({sku for matches in options.values() for sku in matches}))
+            order_numbers = ', '.join(options)
+            blocks.append(('action', f'Verificar pedido · SKU {skus} · {item["name"]}'
+                                     f' · NF-e {short_quantity(item["qty"])} {item["unit"]}'
+                                     f' · Pedidos candidatos: {order_numbers}. Confira o CNPJ do fornecedor.'))
     for order, products in matches_by_order:
-        products = [(row, status, item) for row, status, item in products
-                    if status != 'Produto divergente' or item['line'] not in identified_lines]
+        products = [(row, status, item) for row, matches in products
+                    for status, item in group_related_invoice_lines(
+                        (status, item) for status, item in matches
+                        if len(orders_by_line[item['line']]) <= 1
+                        and (status != 'Produto divergente' or not orders_by_line[item['line']]))]
         if not products:
             continue
         heading = f'Pedido {order["id"]} · {order["branch"]}'
@@ -632,6 +648,12 @@ def related_order_blocks(invoice, source, assigned_lines=()):
             blocks.append(('action' if label == 'Conferir unidade' else 'note',
                            f'{label} · NF-e {short_quantity(item["qty"])} {item["unit"]}'
                            f' · pedido {quantity} {unit}.'))
+    unresolved = {item['line'] for item in invoice_items if not orders_by_line[item['line']]}
+    if unreadable_orders and unresolved:
+        blocks.append(('heading', 'Pedidos com itens sem conferência'))
+        for order in unreadable_orders:
+            blocks.append(('action', f'Pedido {order["id"]} · itens sem conferência no F7. {order["items_error"]}'))
+        shown_lines.update(unresolved)
     return blocks, shown_lines
 
 
