@@ -585,6 +585,7 @@ def total_da_lista(snapshot):
 
 
 DESTINATION_BRANCHES = {'04912543000306': 'FILIAL SC'}
+KNOWN_BRANCHES = set(DESTINATION_BRANCHES.values()) | {'MATRIZ', 'CORPORATIVO', 'TODAS'}
 ORDER_TOTAL_HEADERS = {'TOTAL GERAL', 'VALOR TOTAL', 'VLR TOTAL', 'TOTAL DO PEDIDO'}
 
 
@@ -608,19 +609,28 @@ def prioritize_orders(entries, invoice):
 
     def priority(entry):
         _, _, branch, total = entry
-        preferred_branch = not destination or clean(branch) in (destination, 'TODAS')
+        group = branch_priority(branch, destination)
         difference = abs(total - target) if total is not None and target is not None else Decimal('Infinity')
-        return not preferred_branch, difference
+        return group, difference
 
     return sorted(entries, key=priority)
 
 
-def priority_orders_cover_invoice(products, orders):
+def branch_priority(branch, destination):
+    branch = clean(branch)
+    if not destination or branch in (destination, 'TODAS'):
+        return 0
+    return 2 if branch in KNOWN_BRANCHES else 1
+
+
+def priority_orders_cover_invoice(products, orders, destination):
     from importar_pedidos import confirmed_description_reference, conflicting_attributes, gtin
 
     if not isinstance(products, list) or not products or any(order.get('items_error') for order in orders):
         return False
     rows = [row for order in orders for row in order['items']]
+    preferred_skus = {row['sku'] for order in orders if branch_priority(order['branch'], destination) == 0
+                      for row in order['items']}
     sku_counts = Counter(row['sku'] for row in rows)
     barcodes = [gtin(row.get('gtin')) for row in rows]
     for product in products:
@@ -631,7 +641,8 @@ def priority_orders_cover_invoice(products, orders):
         if not barcode or barcodes.count(barcode) != 1:
             return False
         row = rows[barcodes.index(barcode)]
-        if sku_counts[row['sku']] != 1 or conflicting_attributes(product['name'], row['name']):
+        if (row['sku'] not in preferred_skus or sku_counts[row['sku']] != 1 or
+                conflicting_attributes(product['name'], row['name'])):
             return False
         reference = confirmed_description_reference(product)
         for other in rows:
@@ -846,15 +857,13 @@ def read_invoice_orders(invoice, entries, main, edit, grid, search):
 
     captured = []
     destination = DESTINATION_BRANCHES.get(invoice.get('recipient'))
-    priority_branches = {destination, 'TODAS'}
-    known_branches = set(DESTINATION_BRANCHES.values()) | {'MATRIZ', 'CORPORATIVO', 'TODAS'}
-    can_stop_after_priority = bool(destination) and all(clean(entry[2]) in known_branches for entry in entries)
+    can_stop_after_priority = bool(destination)
     for index, number, branch, _ in prioritize_orders(entries, invoice):
         if control_text(edit) != search or not u.IsWindowEnabled(main):
             raise ConsultaIncompleta('A tela do Intersig mudou durante a consulta.')
-        if can_stop_after_priority and clean(branch) not in priority_branches:
+        if can_stop_after_priority and branch_priority(branch, destination) == 2:
             can_stop_after_priority = False  # Só avalie na passagem para os demais pedidos.
-            if priority_orders_cover_invoice(invoice.get('products'), captured):
+            if priority_orders_cover_invoice(invoice.get('products'), captured, destination):
                 break
         identity = supplier_in_matricial(grid, index, number)
         relationship = supplier_relationship(invoice['cnpj'], identity)

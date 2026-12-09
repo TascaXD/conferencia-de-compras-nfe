@@ -51,6 +51,10 @@ class PrioridadeDePedidosTests(unittest.TestCase):
             ('NF-e sem GTIN válido', [dict(tv, gtin='')], [GTIN, OTHER_GTIN], [0, 1, 2]),
             ('variante conflitante', [dict(tv, name='TV 220 V A1234')], [GTIN, OTHER_GTIN], [0, 1, 2]),
         ]
+        scenarios += [
+            ('filial ilegível sem o produto', [tv], [GTIN, unrelated_gtin], [0, 1]),
+            ('filial ilegível com o produto', [tv], [unrelated_gtin, GTIN], [0, 1, 2]),
+        ]
         for name, products, codes, expected in scenarios:
             with self.subTest(name=name):
                 def items(grid, index, number):
@@ -60,11 +64,13 @@ class PrioridadeDePedidosTests(unittest.TestCase):
                     return [dict(sku=f'00000{index}', gtin=barcode, name='Produto 110 V')]
 
                 invoice = dict(cnpj=cnpj, recipient='04912543000306', products=products)
+                candidates = entries if not name.startswith('filial ilegível') else [
+                    entries[0], (1, '12', 'FIUAL SC', None), entries[2]]
                 with (patch.object(reader, 'control_text', return_value='FORNECEDOR'),
                       patch.object(reader.u, 'IsWindowEnabled', return_value=True),
                       patch.object(reader, 'supplier_in_matricial', return_value='12345678000222') as f3,
                       patch.object(reader, 'view_order_items', side_effect=items)):
-                    read_invoice_orders(invoice, entries, 1, 2, 3, 'FORNECEDOR')
+                    read_invoice_orders(invoice, candidates, 1, 2, 3, 'FORNECEDOR')
                     self.assertEqual([call.args[1] for call in f3.call_args_list], expected)
 
     def test_xml_longo_ultrapassa_otimizacao_sem_estourar_canal_do_leitor(self):
@@ -201,7 +207,7 @@ class GradeF7Tests(unittest.TestCase):
                 order_items(1)
 
     def test_leitor_autorizado_antigo_precisa_de_atualizacao(self):
-        for version in (9, 10, 11, 12, 13, 14):
+        for version in (9, 10, 11, 12, 13, 14, 15):
             with self.subTest(version=version), patch('autorizacao_leitor.leitor_instalado',
                                                       return_value=(Path('leitor'), version)):
                 with self.assertRaisesRegex(ValueError, 'Instalar Leitor.ps1') as error:
