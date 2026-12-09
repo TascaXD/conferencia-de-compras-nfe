@@ -1,5 +1,6 @@
 import ctypes as c
 import sys
+from collections import Counter
 from ctypes import wintypes as t
 u=c.windll.user32
 cb=c.WINFUNCTYPE(t.BOOL,t.HWND,t.LPARAM)
@@ -614,6 +615,34 @@ def prioritize_orders(entries, invoice):
     return sorted(entries, key=priority)
 
 
+def priority_orders_cover_invoice(products, orders):
+    from importar_pedidos import confirmed_description_reference, conflicting_attributes, gtin
+
+    if not isinstance(products, list) or not products or any(order.get('items_error') for order in orders):
+        return False
+    rows = [row for order in orders for row in order['items']]
+    sku_counts = Counter(row['sku'] for row in rows)
+    barcodes = [gtin(row.get('gtin')) for row in rows]
+    for product in products:
+        if not isinstance(product, dict) or not all(isinstance(product.get(key), str)
+                                                    for key in ('gtin', 'code', 'name')):
+            return False
+        barcode = gtin(product['gtin'])
+        if not barcode or barcodes.count(barcode) != 1:
+            return False
+        row = rows[barcodes.index(barcode)]
+        if sku_counts[row['sku']] != 1 or conflicting_attributes(product['name'], row['name']):
+            return False
+        reference = confirmed_description_reference(product)
+        for other in rows:
+            if other is row:
+                continue
+            if (product['code'] in other.get('supplier_codes', []) or
+                    (reference and reference == str(other.get('reference') or '').strip().upper())):
+                return False
+    return True
+
+
 def read_order_list(form, grid):
     """Exige a mesma lista em duas leituras antes de abrir qualquer pedido."""
     previous = None
@@ -816,9 +845,17 @@ def read_invoice_orders(invoice, entries, main, edit, grid, search):
     from importar_pedidos import supplier_relationship
 
     captured = []
+    destination = DESTINATION_BRANCHES.get(invoice.get('recipient'))
+    priority_branches = {destination, 'TODAS'}
+    known_branches = set(DESTINATION_BRANCHES.values()) | {'MATRIZ', 'CORPORATIVO', 'TODAS'}
+    can_stop_after_priority = bool(destination) and all(clean(entry[2]) in known_branches for entry in entries)
     for index, number, branch, _ in prioritize_orders(entries, invoice):
         if control_text(edit) != search or not u.IsWindowEnabled(main):
             raise ConsultaIncompleta('A tela do Intersig mudou durante a consulta.')
+        if can_stop_after_priority and clean(branch) not in priority_branches:
+            can_stop_after_priority = False  # Só avalie na passagem para os demais pedidos.
+            if priority_orders_cover_invoice(invoice.get('products'), captured):
+                break
         identity = supplier_in_matricial(grid, index, number)
         relationship = supplier_relationship(invoice['cnpj'], identity)
         if relationship == 'unrelated':

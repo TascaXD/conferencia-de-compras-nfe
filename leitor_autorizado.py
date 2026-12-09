@@ -9,7 +9,7 @@ import re
 import sys
 import threading
 
-from canal_leitor import limite_resposta, nome_canal, pid_do_canal
+from canal_leitor import limite_resposta, limite_solicitacao, nome_canal, pid_do_canal
 import consultar_intersig as reader
 
 
@@ -48,7 +48,7 @@ def main(identifier, parent_pid):
         if pid_do_canal(connection, 'Server') != parent_pid:
             return
         try:
-            request = json.loads(connection.recv_bytes(4096))
+            request = json.loads(connection.recv_bytes(limite_solicitacao))
         except (OSError, ValueError, EOFError):
             return
 

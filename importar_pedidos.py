@@ -28,6 +28,39 @@ def supplier_relationship(invoice_cnpj, order_cnpj):
     return 'related' if invoice_identity[:8] == order_identity[:8] else 'unrelated'
 
 
+def confirmed_description_reference(item):
+    code = item['code'].strip().upper()
+    if len(code) >= 4 and code in re.findall(r'[A-Z0-9]+(?:[._/-]+[A-Z0-9]+)*', item['name'].upper()):
+        return code
+    return ''
+
+
+def voltage_ranges(description):
+    ranges = []
+    for values in re.findall(r'(?<!\w)((?:[0-9]{2,3}\s*[/–-]\s*)*[0-9]{2,3})'
+                             r'\s*(?:VOLTS?|V(?:AC|DC)?)\b', description):
+        for value in values.split('/'):
+            numbers = [int(number) for number in re.findall(r'[0-9]+', value)]
+            ranges.append((min(numbers), max(numbers)))
+    return ranges
+
+
+def conflicting_attributes(invoice_name, order_name):
+    invoice_name, order_name = invoice_name.upper(), order_name.upper()
+    differences = []
+    invoice_volts, order_volts = voltage_ranges(invoice_name), voltage_ranges(order_name)
+    if (invoice_volts and order_volts and not any(
+            low <= other_high and other_low <= high
+            for low, high in invoice_volts for other_low, other_high in order_volts)):
+        differences.append('tensão')
+    fiber_count = r'\b([0-9]+)\s*(?:FIBRAS?|F)\b'
+    invoice_fibers = {int(count) for count in re.findall(fiber_count, invoice_name)}
+    order_fibers = {int(count) for count in re.findall(fiber_count, order_name)}
+    if invoice_fibers and order_fibers and invoice_fibers.isdisjoint(order_fibers):
+        differences.append('número de fibras')
+    return differences
+
+
 def read_order(path):
     data = path.read_bytes()
     encoding = 'utf-16' if data.startswith((b'\xff\xfe', b'\xfe\xff')) else 'utf-8-sig'

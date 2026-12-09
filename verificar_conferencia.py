@@ -13,9 +13,10 @@ from PIL import Image, ImageDraw
 
 from atualizar_conferencia import ARQUIVOS_MINIMOS, MANIFESTO, escolher_versao, instalar_versao, versao_em
 from autorizacao_leitor import consulta_autorizada
-from conferencia import evaluate, failure_report, read_invoice, report, summary_report
+from conferencia import evaluate, failure_report, read_invoice, reader_request, report, summary_report
 from consultar_intersig import (ConsultaIncompleta, confirm_separation_header, recover_barcode,
-                              order_items, order_total, order_total_column, prioritize_orders, query_invoice, read_order_list,
+                              order_items, order_total, order_total_column, prioritize_orders, query_invoice,
+                              read_invoice_orders, read_order_list,
                               separation_footer_total, separation_grid_geometry)
 from importar_pedidos import import_orders, supplier_cnpj_from_report, supplier_relationship
 from origem_intersig import selecionar_vendas
@@ -34,6 +35,45 @@ INVALID_GTIN = GTIN[:-1] + str((int(GTIN[-1]) + 1) % 10)
 
 
 class PrioridadeDePedidosTests(unittest.TestCase):
+    def test_fecha_busca_so_depois_de_confirmar_todas_as_linhas_no_grupo_prioritario(self):
+        import consultar_intersig as reader
+
+        cnpj = '12345678000111'
+        tv = dict(gtin=GTIN, code='A1234', name='TV Modelo A1234')
+        cable = dict(gtin=OTHER_GTIN, code='B1234', name='Cabo B1234')
+        unrelated_gtin = gtin_with_check_digit('200123456787')
+        entries = [(0, '11', 'FILIAL SC', None), (1, '12', 'TODAS', None), (2, '13', 'MATRIZ', None)]
+        scenarios = [
+            ('nota dividida', [tv, cable], [GTIN, OTHER_GTIN], [0, 1]),
+            ('linha faltante', [tv, cable], [GTIN, unrelated_gtin], [0, 1, 2]),
+            ('GTIN duplicado', [tv], [GTIN, GTIN], [0, 1, 2]),
+            ('F7 ilegível', [tv], [GTIN, None], [0, 1, 2]),
+            ('NF-e sem GTIN válido', [dict(tv, gtin='')], [GTIN, OTHER_GTIN], [0, 1, 2]),
+            ('variante conflitante', [dict(tv, name='TV 220 V A1234')], [GTIN, OTHER_GTIN], [0, 1, 2]),
+        ]
+        for name, products, codes, expected in scenarios:
+            with self.subTest(name=name):
+                def items(grid, index, number):
+                    if index == 1 and codes[1] is None:
+                        raise ConsultaIncompleta('F7 ilegível')
+                    barcode = (codes + [OTHER_GTIN])[index]
+                    return [dict(sku=f'00000{index}', gtin=barcode, name='Produto 110 V')]
+
+                invoice = dict(cnpj=cnpj, recipient='04912543000306', products=products)
+                with (patch.object(reader, 'control_text', return_value='FORNECEDOR'),
+                      patch.object(reader.u, 'IsWindowEnabled', return_value=True),
+                      patch.object(reader, 'supplier_in_matricial', return_value='12345678000222') as f3,
+                      patch.object(reader, 'view_order_items', side_effect=items)):
+                    read_invoice_orders(invoice, entries, 1, 2, 3, 'FORNECEDOR')
+                    self.assertEqual([call.args[1] for call in f3.call_args_list], expected)
+
+    def test_xml_longo_ultrapassa_otimizacao_sem_estourar_canal_do_leitor(self):
+        product = dict(gtin=GTIN, code='1234', name='Componente ' + 'X' * 100)
+        invoice = dict(items=[product])
+        self.assertEqual(reader_request(123, invoice)['invoice']['products'], [product])
+        invoice['items'] *= 100
+        self.assertNotIn('products', reader_request(123, invoice)['invoice'])
+
     def test_busca_nome_fantasia_quando_razao_social_nao_retorna_pedidos(self):
         for first in ([], [dict(id='54321', supplier_cnpj='12345678000222', branch='Matriz',
                                  items=[], items_error='Grade ilegível')]):
@@ -161,7 +201,7 @@ class GradeF7Tests(unittest.TestCase):
                 order_items(1)
 
     def test_leitor_autorizado_antigo_precisa_de_atualizacao(self):
-        for version in (9, 10, 11, 12, 13):
+        for version in (9, 10, 11, 12, 13, 14):
             with self.subTest(version=version), patch('autorizacao_leitor.leitor_instalado',
                                                       return_value=(Path('leitor'), version)):
                 with self.assertRaisesRegex(ValueError, 'Instalar Leitor.ps1') as error:

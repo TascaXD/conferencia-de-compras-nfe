@@ -10,7 +10,8 @@ from tkinter import filedialog, messagebox, ttk
 from typing import NamedTuple
 import unicodedata
 import xml.etree.ElementTree as ET
-from importar_pedidos import cnpj, gtin, import_orders, supplier_relationship
+from importar_pedidos import (cnpj, confirmed_description_reference, conflicting_attributes, gtin,
+                             import_orders, supplier_relationship)
 
 
 ROOT = Path(__file__).resolve().parent
@@ -141,39 +142,6 @@ def group_order_items(items):
 def invalid_invoice_gtin(item):
     raw = str(item.get('gtin') or '').strip()
     return bool(raw and text_key(raw) != 'SEM GTIN' and not gtin(raw))
-
-
-def confirmed_description_reference(item):
-    code = item['code'].strip().upper()
-    if len(code) >= 4 and code in re.findall(r'[A-Z0-9]+(?:[._/-]+[A-Z0-9]+)*', item['name'].upper()):
-        return code
-    return ''
-
-
-def voltage_ranges(description):
-    ranges = []
-    for values in re.findall(r'(?<!\w)((?:[0-9]{2,3}\s*[/–-]\s*)*[0-9]{2,3})'
-                             r'\s*(?:VOLTS?|V(?:AC|DC)?)\b', description):
-        for value in values.split('/'):
-            numbers = [int(number) for number in re.findall(r'[0-9]+', value)]
-            ranges.append((min(numbers), max(numbers)))
-    return ranges
-
-
-def conflicting_attributes(invoice_name, order_name):
-    invoice_name, order_name = invoice_name.upper(), order_name.upper()
-    differences = []
-    invoice_volts, order_volts = voltage_ranges(invoice_name), voltage_ranges(order_name)
-    if (invoice_volts and order_volts and not any(
-            low <= other_high and other_low <= high
-            for low, high in invoice_volts for other_low, other_high in order_volts)):
-        differences.append('tensão')
-    fiber_count = r'\b([0-9]+)\s*(?:FIBRAS?|F)\b'
-    invoice_fibers = {int(count) for count in re.findall(fiber_count, invoice_name)}
-    order_fibers = {int(count) for count in re.findall(fiber_count, order_name)}
-    if invoice_fibers and order_fibers and invoice_fibers.isdisjoint(order_fibers):
-        differences.append('número de fibras')
-    return differences
 
 
 class QuantityDifference(NamedTuple):
@@ -736,6 +704,18 @@ def failure_report(invoice, error):
     return [('title', f'NF-e {invoice["number"]}'), ('heading', heading), ('body', message)]
 
 
+def reader_request(pid, invoice):
+    from canal_leitor import limite_solicitacao
+
+    data = {key: invoice.get(key, '') for key in ('key', 'supplier', 'cnpj', 'recipient', 'total')}
+    request = dict(pid=pid, invoice=data)
+    if invoice['items'] and all(gtin(item['gtin']) for item in invoice['items']):
+        data['products'] = [{key: item[key] for key in ('gtin', 'code', 'name')} for item in invoice['items']]
+        if len(json.dumps(request, ensure_ascii=True)) > limite_solicitacao:
+            del data['products']
+    return request
+
+
 def live_source(invoice, cancel=None, on_progress=None):
     import subprocess
     import sys
@@ -746,8 +726,7 @@ def live_source(invoice, cancel=None, on_progress=None):
     if cancel is not None and cancel.is_set():
         raise ValueError('Consulta cancelada.')
     pid = identificar_vendas()
-    request = dict(pid=pid, invoice={
-        key: invoice.get(key, '') for key in ('key', 'supplier', 'cnpj', 'recipient', 'total')})
+    request = reader_request(pid, invoice)
     with tempfile.TemporaryDirectory() as directory:
         result = Path(directory) / 'resultado.json'
         result.touch()

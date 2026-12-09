@@ -3,6 +3,7 @@ import ctypes as c
 from ctypes import wintypes as w
 import re
 
+limite_solicitacao = 4096
 limite_resposta = 4 * 1024 * 1024
 
 
