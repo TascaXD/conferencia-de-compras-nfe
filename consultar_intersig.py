@@ -768,25 +768,33 @@ def query_invoice(invoice):
         wait_form('TForm_ORCA_PED_COMPRA')
     form = one(forms('TForm_ORCA_PED_COMPRA'), 'Deixe apenas uma tela de pedidos aberta no Intersig.')
     choose_radio(form, 'Pedidos')
-    choose_radio(form, 'Razão Social')
     edits = children(form, 'TEdit')
     widths = [(rect(h).right - rect(h).left, h) for h in edits if u.IsWindowEnabled(h)]
     largest = max((width for width, _ in widths), default=0)
     edit = one([h for width, h in widths if width == largest],
                'O campo de busca do fornecedor não foi identificado.')
+    grid = one(children(form, 'TDBGrid'), 'A grade de pedidos não foi identificada.')
+    for mode in ('Razão Social', 'Fantasia'):
+        choose_radio(form, mode)
+        entries = search_order_list(form, grid, edit, search)
+        if entries:
+            source = read_invoice_orders(invoice, entries, main, edit, grid, search)
+            if source['orders'] or source['related_orders']:
+                return source
+    raise ConsultaIncompleta(f'Nenhum pedido do fornecedor foi confirmado pela busca por “{search}” '
+                             'na razão social ou no nome fantasia. No cadastro de produtos, use F7 '
+                             'e consulte Comprado (Pedidos de Compra).')
+
+
+def search_order_list(form, grid, edit, search):
     if not u.SendMessageW(edit, 0x000C, 0, search) or control_text(edit) != search:
         raise ConsultaIncompleta('O Intersig não confirmou o preenchimento do campo de busca.')
     post(edit, 0x0100, 13)
     post(edit, 0x0101, 13)
-    grid = one(children(form, 'TDBGrid'), 'A grade de pedidos não foi identificada.')
     entries = read_order_list(form, grid)
     if control_text(edit) != search:
         raise ConsultaIncompleta('O filtro do fornecedor mudou durante a consulta.')
-    if not entries:
-        raise ConsultaIncompleta(f'Nenhum pedido apareceu em Pedidos para a busca por “{search}”. '
-                                 'O fornecedor pode estar com outro nome no cadastro.')
-
-    return read_invoice_orders(invoice, entries, main, edit, grid, search)
+    return entries
 
 
 def read_invoice_orders(invoice, entries, main, edit, grid, search):
@@ -815,8 +823,6 @@ def read_invoice_orders(invoice, entries, main, edit, grid, search):
             orders.append(order)
         else:
             related_orders.append(order)
-    if not orders and not related_orders:
-        raise ConsultaIncompleta('Os pedidos encontrados pelo nome têm CNPJ diferente do CNPJ da NF-e.')
     if not complete:
         notes.insert(0, 'Pedidos com CNPJ confirmado: ' + ', '.join(order['id'] for order in orders) + '.')
     return dict(invoice_key=invoice['key'], supplier_cnpj=orders[0]['supplier_cnpj'] if orders else '',

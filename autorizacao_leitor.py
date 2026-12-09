@@ -13,7 +13,7 @@ from uuid import uuid4
 from canal_leitor import limite_resposta, nome_canal, pid_do_canal
 
 
-VERSAO_LEITOR = 12
+VERSAO_LEITOR = 13
 VERSAO_MINIMA = 10
 
 

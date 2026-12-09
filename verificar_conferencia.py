@@ -15,7 +15,7 @@ from atualizar_conferencia import ARQUIVOS_MINIMOS, MANIFESTO, escolher_versao, 
 from autorizacao_leitor import consulta_autorizada
 from conferencia import evaluate, failure_report, read_invoice, report, summary_report
 from consultar_intersig import (ConsultaIncompleta, confirm_separation_header, recover_barcode,
-                              order_items, order_total, order_total_column, prioritize_orders, read_order_list,
+                              order_items, order_total, order_total_column, prioritize_orders, query_invoice, read_order_list,
                               separation_footer_total, separation_grid_geometry)
 from importar_pedidos import import_orders, supplier_cnpj_from_report, supplier_relationship
 from origem_intersig import selecionar_vendas
@@ -34,6 +34,25 @@ INVALID_GTIN = GTIN[:-1] + str((int(GTIN[-1]) + 1) % 10)
 
 
 class PrioridadeDePedidosTests(unittest.TestCase):
+    def test_busca_nome_fantasia_quando_razao_social_nao_retorna_pedidos(self):
+        import consultar_intersig as reader
+
+        bounds = type('Rect', (), {'left': 0, 'right': 100})()
+        entries = [(0, '12345', 'FILIAL SC', None)]
+        source = {'orders': [{'id': '12345'}], 'related_orders': []}
+        with (patch.object(reader, 'ready_menu', return_value=1),
+              patch.object(reader, 'forms', return_value=[2]),
+              patch.object(reader, 'choose_radio') as radio,
+              patch.object(reader, 'children', side_effect=[[3], [4]]),
+              patch.object(reader, 'rect', return_value=bounds),
+              patch.object(reader.u, 'IsWindowEnabled', return_value=True),
+              patch.object(reader, 'search_order_list', side_effect=[[], entries]) as search,
+              patch.object(reader, 'read_invoice_orders', return_value=source) as verify):
+            self.assertEqual(query_invoice(dict(supplier='Fornecedor Teste', cnpj='12345678000111', key='teste')), source)
+            self.assertEqual([call.args[1] for call in radio.call_args_list], ['Pedidos', 'Razão Social', 'Fantasia'])
+            self.assertEqual(search.call_count, 2)
+            self.assertEqual(verify.call_args.args[1], entries)
+
     def test_prioriza_filial_e_aproximacao_sem_descartar_outros_pedidos(self):
         entries = [(0, '100', 'Matriz', Decimal('5583.90')),
                    (1, '101', 'Filial SC', Decimal('5500.00')),
@@ -235,6 +254,13 @@ class ConferenciaTests(unittest.TestCase):
         self.assertNotIn('Pedido 20', rendered)
         self.assertIn('Ajustar filial · Matriz → Filial', rendered)
         self.assertIn('SKU 000001 de 10 para 12 UN', rendered)
+
+    def test_filial_ilegivel_pede_conferencia_sem_indicar_ajuste(self):
+        self.order['branch'] = 'FIUAL SC'
+        rendered = self.summary()
+        self.assertIn('Conferir filial', rendered)
+        self.assertNotIn('Ajustar filial', rendered)
+        self.assertNotIn('FIUAL SC', rendered)
 
     def test_resumo_separa_saldo_em_aberto_e_quantidade_correta(self):
         self.assertIn('Deixar em aberto · 3 UN do SKU 000001', self.summary())
@@ -565,6 +591,18 @@ class EstabelecimentoTests(unittest.TestCase):
         for unwanted in ('Pedido 101', 'Pedido 102', 'Pedido 103', 'MODELOERRADO', 'não localizado',
                          'Nenhum pedido', 'Ajustar quantidade', 'Itens da NF-e sem pedido confirmado'):
             self.assertNotIn(unwanted, rendered)
+
+    def test_outro_estabelecimento_soma_linhas_da_nota_do_mesmo_gtin_e_unidade(self):
+        item = self.invoice['items'][0]
+        item.update(qty=Decimal(7), unit='UN')
+        self.invoice['items'].extend([dict(item, line='2', qty=Decimal(2), unit='UND'),
+                                     dict(item, line='3', qty=Decimal(1), unit='CX')])
+        self.order['items'][0].update(gtin=GTIN, qty='10', unit='UND')
+        rendered = self.display()
+        self.assertIn('Quantidades · NF-e 9 UN · pedido 10 UND', rendered)
+        self.assertIn('Conferir unidade · NF-e 1 CX · pedido 10 UND', rendered)
+        self.assertNotIn('Item não localizado', rendered)
+        self.assertNotIn('Ajustar quantidade', rendered)
 
     def test_referencia_alfanumerica_precisa_ser_o_modelo_completo(self):
         item = self.invoice['items'][0]

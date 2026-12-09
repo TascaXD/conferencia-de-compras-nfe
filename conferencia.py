@@ -338,13 +338,18 @@ def evaluate_with_differences(invoice, source, choices=None):
     elif unmatched:
         observations.append('Saldos suspensos. Há itens da NF-e sem pedido confirmado.')
     orders_with_quantities = {order_id for order_id, _ in applied}
+    known_branches = {text_key(branch) for branch in source.get('branches', {}).values()}
+    known_branches.update({'MATRIZ', 'CORPORATIVO', 'FILIAL SC', 'TODAS'})
     for order in orders:
         order_id = order['id']
         if order_id not in used:
             continue
-        if not destination or not order.get('branch'):
+        branch = text_key(order.get('branch') or '')
+        if not destination or not branch:
             actions.append(('Verificar filial', order_id, '', '', 'Confira a empresa do pedido e o destinatário da NF-e.'))
-        elif text_key(order['branch']) not in (text_key(destination), 'TODAS'):
+        elif branch not in known_branches:
+            actions.append(('Conferir filial', order_id, '', '', f'Confira a empresa do pedido no Intersig. Destino da NF-e: {destination}.'))
+        elif branch not in (text_key(destination), 'TODAS'):
             actions.append(('Corrigir filial', order_id, '', '', f"{order['branch']} → {destination}"))
         if hold_all or order_id not in orders_with_quantities:
             continue
@@ -543,24 +548,39 @@ def matches_product_reference(reference, item):
     return False
 
 
-def related_product(order_item, invoice_items):
+def related_products(order_item, invoice_items):
     order_gtin = gtin(order_item.get('gtin'))
     reference = text_key(order_item.get('reference') or '')
-    similar = []
+    identified, similar = [], []
     for item in invoice_items:
         invoice_gtin = gtin(item['gtin'])
         invoice_ref = invoice_description_reference(item)
         if order_gtin and order_gtin == invoice_gtin:
-            return 'GTIN em comum', item
+            identified.append(('GTIN em comum', item))
+            continue
         different_gtins = order_gtin and invoice_gtin and order_gtin != invoice_gtin
         if matches_product_reference(reference, item) and not different_gtins:
-            return 'Referência em comum', item
+            identified.append(('Referência em comum', item))
+            continue
         different_refs = reference and invoice_ref and reference != invoice_ref
         if (different_gtins or different_refs) and candidates(item, {order_item['sku']: order_item}):
             similar.append(item)
-    if len(similar) == 1:
-        return 'Produto divergente', similar[0]
-    return 'Produto sem vínculo confirmado', None
+    if identified:
+        return identified
+    return [('Produto divergente', similar[0])] if len(similar) == 1 else []
+
+
+def group_related_invoice_lines(matches):
+    groups = {}
+    for status, item in matches:
+        identity = gtin(item['gtin']) or text_key(item['name'])
+        key = status, identity, unit_key(item['unit'])
+        if key not in groups:
+            groups[key] = (status, dict(item, lines=[]))
+        else:
+            groups[key][1]['qty'] += item['qty']
+        groups[key][1]['lines'].append(item['line'])
+    return groups.values()
 
 
 def related_order_blocks(invoice, source, assigned_lines=()):
@@ -580,9 +600,10 @@ def related_order_blocks(invoice, source, assigned_lines=()):
     for order in related:
         if supplier_relationship(invoice['cnpj'], order['supplier_cnpj']) != 'related':
             raise ValueError(f'O CNPJ do pedido {order["id"]} não pertence à mesma raiz da NF-e.')
-        products = [(row, *related_product(row, invoice_items)) for row in order['items']]
-        products = [(row, status, item) for row, status, item in products if item]
-        identified_lines.update(item['line'] for _, status, item in products if status != 'Produto divergente')
+        products = [(row, status, item) for row in group_order_items(order['items'])
+                    for status, item in group_related_invoice_lines(related_products(row, invoice_items))]
+        identified_lines.update(line for _, status, item in products if status != 'Produto divergente'
+                                for line in item['lines'])
         matches_by_order.append((order, products))
 
     blocks = []
@@ -599,7 +620,7 @@ def related_order_blocks(invoice, source, assigned_lines=()):
         blocks.append(('action', f'Conferir CNPJ do fornecedor · NF-e {establishment(invoice["cnpj"])}'
                                  f' · pedido {establishment(order["supplier_cnpj"])}.'))
         for row, status, item in products:
-            shown_lines.add(item['line'])
+            shown_lines.update(item['lines'])
             unit = row.get('unit') or 'unidade ausente'
             quantity = short_quantity(finite_quantity(row['qty'], row['sku']))
             if status == 'Produto divergente':
@@ -685,7 +706,8 @@ def summary_report(invoice, source):
 def failure_report(invoice, error):
     message = str(error) or type(error).__name__
     if isinstance(error, ValueError) and message.startswith((
-            'Nenhum pedido apareceu em Pedidos', 'Os pedidos encontrados pelo nome têm CNPJ diferente')):
+            'Nenhum pedido apareceu em Pedidos', 'Os pedidos encontrados pelo nome têm CNPJ diferente',
+            'Nenhum pedido do fornecedor foi confirmado')):
         heading = 'Nenhum pedido encontrado para esta NF-e'
     else:
         heading = 'Conferência interrompida'
