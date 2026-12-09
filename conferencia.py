@@ -116,7 +116,7 @@ def finite_quantity(value, sku):
 
 def unit_key(value):
     value = str(value or '').strip().upper()
-    return 'UN' if value in {'UN', 'UND', 'UNID'} else value
+    return 'UN' if value in {'UN', 'UND', 'UNID', 'PCA', 'PÇA'} else value
 
 
 def group_order_items(items):
@@ -206,7 +206,7 @@ def evaluate_with_differences(invoice, source, choices=None):
     for item in invoice['items']:
         code = gtin(item['gtin'])
         if invalid_invoice_gtin(item):
-            observations.append(f'Item {item["line"]} · GTIN inválido na NF-e: {item["gtin"]}.')
+            observations.append(f'Item {item["line"]} · Código de barras inválido na NF-e: {item["gtin"]}.')
         barcode = {sku for sku, values in codes.items() if code and code in values}
         supplier = {sku for sku, values in supplier_codes.items() if item['code'] and item['code'] in values}
         reference = order_references.get(confirmed_description_reference(item), set())
@@ -225,7 +225,7 @@ def evaluate_with_differences(invoice, source, choices=None):
             if identifier_conflict:
                 status = 'Código do fornecedor e referência apontam para SKUs diferentes'
             elif conflicts:
-                status = 'GTIN conflitante'
+                status = 'Código de barras conflitante'
             else:
                 status = 'Verificar SKU' if selection else 'Item não localizado nos pedidos consultados'
             if evidence_skus:
@@ -263,8 +263,8 @@ def evaluate_with_differences(invoice, source, choices=None):
             amount = units_in_order(item, row.get('unit'))
             if code and order_gtin and code != order_gtin:
                 holds.add(sku)
-                status = 'GTIN conflitante'
-                observations.append(f'Item {item["line"]} · GTIN da NF-e difere do GTIN '
+                status = 'Código de barras conflitante'
+                observations.append(f'Item {item["line"]} · código de barras da NF-e difere do código de barras '
                                     f'do SKU {sku} no pedido {order["id"]}.')
             elif differences:
                 holds.add(sku)
@@ -288,11 +288,11 @@ def evaluate_with_differences(invoice, source, choices=None):
                     evidence.append('revisão manual')
                 else:
                     if code and code == gtin(row.get('gtin')):
-                        evidence.append('GTIN do pedido')
+                        evidence.append('código de barras do pedido')
                     elif code and code in catalog_codes[sku]:
-                        evidence.append('GTIN do catálogo')
+                        evidence.append('código de barras do catálogo')
                     elif code and sku in barcode:
-                        evidence.append('GTIN de outra linha do SKU na captura')
+                        evidence.append('código de barras de outra linha do SKU na captura')
                     if sku in supplier:
                         evidence.append('código do fornecedor')
                     if sku in reference:
@@ -376,7 +376,7 @@ def report(invoice, source, choices=None):
             if row['line_count'] > 1:
                 blocks.append(('note', f'{row["line_count"]} linhas equivalentes somadas.'))
             if invalid_invoice_gtin(item):
-                blocks.append(('action', f'GTIN inválido na NF-e · item {item["line"]} · {item["gtin"]}.'))
+                blocks.append(('action', f'Código de barras inválido na NF-e · item {item["line"]} · {item["gtin"]}.'))
             if item.get('order'):
                 blocks.append(('note', f'Referência informada na NF-e (xPed) · {item["order"]}'))
             conversion = conversion_note(item, sku)
@@ -409,7 +409,7 @@ def report(invoice, source, choices=None):
             lines = ', '.join(item['line'] for item, _, _, _ in affected)
             blocks.append(('action', f'Conferência pendente · revise os itens {lines} da NF-e.'))
         elif any(invalid_invoice_gtin(item) for item, _ in linked[number]):
-            blocks.append(('action', 'Conferência com ressalva · revise o GTIN inválido da NF-e.'))
+            blocks.append(('action', 'Conferência com ressalva · revise o código de barras inválido da NF-e.'))
         elif linked[number] and not pending and not unresolved_skus and all(unit_key(row.get('unit')) for row in order['items']) and not any(a[1] == number and a[2] for a in actions):
             blocks.append(('body', 'Quantidades conferidas.'))
     if pending:
@@ -418,10 +418,10 @@ def report(invoice, source, choices=None):
         choices_text = f' · SKU {sku}' if sku else ''
         blocks.append(('action', f'Item {item["line"]} · {status}{choices_text}'))
         blocks.append(('body', f'{item["qty"]:f} {item["unit"]} · {item["name"]}\n'
-                       f'Cód. fornecedor {item["code"]} · GTIN {item["gtin"] or "ausente"}'))
+                       f'Cód. fornecedor {item["code"]} · código de barras {item["gtin"] or "ausente"}'))
         blocks.extend(candidate_blocks(selection, source['orders']))
         if invalid_invoice_gtin(item):
-            blocks.append(('action', f'GTIN inválido na NF-e · {item["gtin"]}.'))
+            blocks.append(('action', f'Código de barras inválido na NF-e · {item["gtin"]}.'))
         if item.get('order'):
             blocks.append(('note', f'Referência informada na NF-e (xPed) · {item["order"]}'))
     notes = notes + source.get('catalog_notes', [])
@@ -524,7 +524,7 @@ def related_products(order_item, invoice_items):
         invoice_gtin = gtin(item['gtin'])
         invoice_ref = invoice_description_reference(item)
         if order_gtin and order_gtin == invoice_gtin:
-            identified.append(('GTIN em comum', item))
+            identified.append(('mesmo código de barras', item))
             continue
         different_gtins = order_gtin and invoice_gtin and order_gtin != invoice_gtin
         if matches_product_reference(reference, item) and not different_gtins:
@@ -613,6 +613,8 @@ def related_order_blocks(invoice, source, assigned_lines=()):
             else:
                 blocks.append(('body', f'SKU {row["sku"]} · {item["name"]} · {status}.'))
             label = 'Conferir unidade' if unit_key(unit) != unit_key(item['unit']) else 'Quantidades'
+            if label == 'Quantidades' and item['qty'] == row['qty']:
+                continue
             blocks.append(('action' if label == 'Conferir unidade' else 'note',
                            f'{label} · NF-e {short_quantity(item["qty"])} {item["unit"]}'
                            f' · pedido {quantity} {unit}.'))
@@ -677,7 +679,7 @@ def summary_report(invoice, source):
         blocks.extend(('action', pending_action(*row)) for row in pending)
         invalid_gtins = [sku for item, sku, _ in rows if invalid_invoice_gtin(item)]
         if invalid_gtins:
-            blocks.append(('action', 'Verificar GTIN da NF-e · SKU ' + ', '.join(dict.fromkeys(invalid_gtins)) + '.'))
+            blocks.append(('action', 'Verificar código de barras da NF-e · SKU ' + ', '.join(dict.fromkeys(invalid_gtins)) + '.'))
         units_complete = all(unit_key(row.get('unit')) for row in grouped)
         repeated = sorted(sku for sku, count in Counter(row['sku'] for row in grouped).items() if count > 1)
         if repeated:

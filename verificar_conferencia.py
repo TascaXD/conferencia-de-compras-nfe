@@ -475,7 +475,7 @@ class ConferenciaTests(unittest.TestCase):
         self.row['supplier_codes'] = ['REF']
         self.assertEqual(self.evaluate()[0][0][2], 'Vinculado ao pedido 10')
         self.assertIn('código do fornecedor', self.display())
-        self.assertIn('GTIN inválido na NF-e', self.display())
+        self.assertIn('Código de barras inválido na NF-e', self.display())
         self.assertIn('Conferência com ressalva', self.display())
         self.assertNotIn('Quantidades conferidas', self.display())
 
@@ -485,23 +485,23 @@ class ConferenciaTests(unittest.TestCase):
             with self.subTest(value=value):
                 self.item.update(gtin=value, qty=Decimal(10))
                 self.assertIn('Quantidades conferidas', self.display())
-                self.assertNotIn('GTIN inválido', self.display())
+                self.assertNotIn('Código de barras inválido', self.display())
 
     def test_gtin_do_catalogo_no_relatorio(self):
         self.source['products'] = [dict(sku=self.row['sku'], name=self.row['name'], gtin=GTIN)]
         self.row['gtin'] = ''
-        self.assertIn('GTIN do catálogo', self.display())
+        self.assertIn('código de barras do catálogo', self.display())
         self.assertNotIn('código do fornecedor', self.display())
 
     def test_gtin_do_pedido_e_codigo_combinados(self):
         self.row['supplier_codes'] = ['REF']
-        self.assertIn('GTIN do pedido + código do fornecedor', self.display())
+        self.assertIn('código de barras do pedido + código do fornecedor', self.display())
         self.assertIn('revisão manual', self.display({'1': ('10', '000001')}))
 
     def test_gtin_valido_conflitante(self):
         self.row.update(gtin=OTHER_GTIN, supplier_codes=['REF'])
         rows, actions, _, _ = self.evaluate()
-        self.assertEqual(rows[0][2], 'GTIN conflitante')
+        self.assertEqual(rows[0][2], 'Código de barras conflitante')
         self.assertFalse(actions)
 
     def test_referencia_exata_quando_gtin_do_pedido_esta_ilegivel(self):
@@ -514,7 +514,7 @@ class ConferenciaTests(unittest.TestCase):
         self.assertFalse(self.evaluate()[1])
         self.item['name'] = 'Adaptador USB - 12345678'
         self.row['gtin'] = OTHER_GTIN
-        self.assertEqual(self.evaluate()[0][0][2], 'GTIN conflitante')
+        self.assertEqual(self.evaluate()[0][0][2], 'Código de barras conflitante')
         self.assertFalse(self.evaluate()[1])
 
     def test_referencia_dentro_de_outro_modelo_nao_vincula(self):
@@ -658,8 +658,11 @@ class EstabelecimentoTests(unittest.TestCase):
         self.source['supplier_cnpj'] = self.invoice['cnpj']
         rendered = self.display()
         self.assertIn('Pedido 100 · Filial SC', rendered)
-        self.assertIn('SKU 000007 · TV LED LG 32AB123CDE · GTIN em comum', rendered)
-        self.assertIn('Conferir unidade · NF-e 6 UN · pedido 6 PCA', rendered)
+        self.assertIn('SKU 000007 · TV LED LG 32AB123CDE · mesmo código de barras', rendered)
+        self.assertNotIn('Conferir unidade', rendered)
+        self.assertNotIn('Quantidades ·', rendered)
+        self.invoice['items'][0]['unit'] = 'CX'
+        self.assertIn('Conferir unidade · NF-e 6 CX · pedido 6 PCA', self.display())
         for unwanted in ('Pedido 101', 'Pedido 102', 'Pedido 103', 'MODELOERRADO', 'não localizado',
                          'Nenhum pedido', 'Ajustar quantidade', 'Itens da NF-e sem pedido confirmado'):
             self.assertNotIn(unwanted, rendered)
