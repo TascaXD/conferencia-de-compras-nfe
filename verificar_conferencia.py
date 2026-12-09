@@ -521,22 +521,21 @@ class EstabelecimentoTests(unittest.TestCase):
 
     def test_consulta_da_mesma_raiz_mostra_produto_diferente_com_saldo_pendente(self):
         rendered = self.display()
-        self.assertIn('Pedido 100 encontrado · estabelecimento diferente', rendered)
-        self.assertIn('produto divergente', rendered)
-        self.assertIn('Saldo pendente · NF-e 0001-11 · Pedido 0002-22', rendered)
-        self.assertIn('SKU 000007 · Ref. 22222222 · 15 UND', rendered)
-        self.assertIn('180 MT · Ref. na descrição 11111111', rendered)
+        self.assertIn('Pedido 100 · Matriz · produto divergente', rendered)
+        self.assertIn('Conferir CNPJ do fornecedor · NF-e 0001-11 · pedido 0002-22', rendered)
+        self.assertIn('SKU 000007 · Ref. 22222222', rendered)
+        self.assertIn('Conferir unidade · NF-e 180 MT · pedido 15 UND', rendered)
         self.assertNotIn('Ajustar quantidade', rendered)
 
     def test_mesma_referencia_em_outro_estabelecimento_continua_pendente(self):
         self.order['items'][0]['reference'] = '11111111'
         rendered = self.display()
         self.assertIn('Referência em comum', rendered)
-        self.assertIn('Saldo pendente', rendered)
+        self.assertIn('Conferir CNPJ do fornecedor', rendered)
         self.assertNotIn('Quantidades conferem', rendered)
         self.assertFalse(evaluate(self.invoice, self.source)[1])
 
-    def test_pedido_exato_e_outro_estabelecimento_ficam_separados(self):
+    def test_pedido_de_outro_estabelecimento_some_se_o_item_ja_tem_pedido(self):
         self.source['supplier_cnpj'] = self.invoice['cnpj']
         confirmed = dict(self.order, id='200', supplier_cnpj=self.invoice['cnpj'],
                          items=[dict(sku='000010', name='Cabo óptico 6F', qty='180', unit='MT', gtin=GTIN)])
@@ -544,9 +543,36 @@ class EstabelecimentoTests(unittest.TestCase):
         rendered = self.display()
         self.assertIn('Pedido 200', rendered)
         self.assertIn('Quantidades conferem', rendered)
-        self.assertIn('Pedido 100 encontrado', rendered)
-        self.assertIn('Saldo pendente · NF-e 0001-11 · Pedido 0002-22', rendered)
+        self.assertNotIn('Pedido 100', rendered)
         self.assertFalse(evaluate(self.invoice, self.source)[1])
+
+    def test_mesmo_gtin_mostra_so_o_pedido_relevante_sem_sugerir_ajuste(self):
+        item = self.invoice['items'][0]
+        item.update(name='TV LED LG 32AB123CDE', qty=Decimal(6), unit='UN')
+        row = dict(self.order['items'][0], name='Descrição ilegível', reference='MODELOERRADO',
+                   gtin=GTIN, qty='6', unit='PCA')
+        self.order.update(branch='Filial SC', items=[row])
+        self.source['related_orders'].extend([
+            dict(self.order, id='101', items=[], items_error='Erro de leitura de outro pedido'),
+            dict(self.order, id='102', items=[dict(row, name='Roteador', reference='XY123456', gtin=OTHER_GTIN)]),
+        ])
+        self.source['orders'].append(dict(self.order, id='103', items=[], supplier_cnpj=self.invoice['cnpj']))
+        self.source['supplier_cnpj'] = self.invoice['cnpj']
+        rendered = self.display()
+        self.assertIn('Pedido 100 · Filial SC', rendered)
+        self.assertIn('SKU 000007 · TV LED LG 32AB123CDE · GTIN em comum', rendered)
+        self.assertIn('Conferir unidade · NF-e 6 UN · pedido 6 PCA', rendered)
+        for unwanted in ('Pedido 101', 'Pedido 102', 'Pedido 103', 'MODELOERRADO', 'não localizado',
+                         'Nenhum pedido', 'Ajustar quantidade', 'Itens da NF-e sem pedido confirmado'):
+            self.assertNotIn(unwanted, rendered)
+
+    def test_referencia_alfanumerica_precisa_ser_o_modelo_completo(self):
+        item = self.invoice['items'][0]
+        self.order['items'][0]['reference'] = '32AB123CDE'
+        item.update(name='TV LG 32AB123CDE Smart', gtin='')
+        self.assertIn('Referência em comum', self.display())
+        item['name'] = 'TV LG X-32AB123CDE-PLUS'
+        self.assertNotIn('Referência em comum', self.display())
 
     def test_resumo_rejeita_raiz_ou_chave_alheia(self):
         self.order['supplier_cnpj'] = '00000000000222'

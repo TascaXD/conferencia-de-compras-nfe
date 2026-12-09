@@ -532,6 +532,17 @@ def invoice_description_reference(item):
     return match[1] if match else ''
 
 
+def matches_product_reference(reference, item):
+    if not reference:
+        return False
+    if reference == invoice_description_reference(item):
+        return True
+    # Um modelo completo pode estar no meio da descrição fiscal.
+    if re.fullmatch(r'(?=[A-Z0-9]*[A-Z])(?=[A-Z0-9]*[0-9])[A-Z0-9]{6,}', reference):
+        return re.search(rf'(?<![A-Z0-9_-]){reference}(?![A-Z0-9_-])', item['name'].upper()) is not None
+    return False
+
+
 def related_product(order_item, invoice_items):
     order_gtin = gtin(order_item.get('gtin'))
     reference = text_key(order_item.get('reference') or '')
@@ -542,7 +553,7 @@ def related_product(order_item, invoice_items):
         if order_gtin and order_gtin == invoice_gtin:
             return 'GTIN em comum', item
         different_gtins = order_gtin and invoice_gtin and order_gtin != invoice_gtin
-        if reference and reference == invoice_ref and not different_gtins:
+        if matches_product_reference(reference, item) and not different_gtins:
             return 'Referência em comum', item
         different_refs = reference and invoice_ref and reference != invoice_ref
         if (different_gtins or different_refs) and candidates(item, {order_item['sku']: order_item}):
@@ -552,10 +563,10 @@ def related_product(order_item, invoice_items):
     return 'Produto sem vínculo confirmado', None
 
 
-def related_order_blocks(invoice, source):
+def related_order_blocks(invoice, source, assigned_lines=()):
     related = source.get('related_orders', [])
     if not related:
-        return []
+        return [], set()
     if not invoice['key'] or source.get('invoice_key') != invoice['key']:
         raise ValueError('Os pedidos de outro estabelecimento são de outra NF-e.')
 
@@ -563,45 +574,58 @@ def related_order_blocks(invoice, source):
         value = cnpj(identity)
         return f'{value[8:12]}-{value[12:]}'
 
-    blocks = []
-    supplier = (invoice.get('supplier') or 'fornecedor').split()[0].capitalize()
+    invoice_items = [item for item in invoice['items'] if item['line'] not in assigned_lines]
+    matches_by_order = []
+    identified_lines = set()
     for order in related:
         if supplier_relationship(invoice['cnpj'], order['supplier_cnpj']) != 'related':
             raise ValueError(f'O CNPJ do pedido {order["id"]} não pertence à mesma raiz da NF-e.')
-        products = [(row, *related_product(row, invoice['items'])) for row in order['items']]
-        heading = f'Pedido {order["id"]} encontrado · estabelecimento diferente · {supplier}'
-        if any(status == 'Produto divergente' for _, status, _ in products):
+        products = [(row, *related_product(row, invoice_items)) for row in order['items']]
+        products = [(row, status, item) for row, status, item in products if item]
+        identified_lines.update(item['line'] for _, status, item in products if status != 'Produto divergente')
+        matches_by_order.append((order, products))
+
+    blocks = []
+    shown_lines = set()
+    for order, products in matches_by_order:
+        products = [(row, status, item) for row, status, item in products
+                    if status != 'Produto divergente' or item['line'] not in identified_lines]
+        if not products:
+            continue
+        heading = f'Pedido {order["id"]} · {order["branch"]}'
+        if all(status == 'Produto divergente' for _, status, _ in products):
             heading += ' · produto divergente'
         blocks.append(('heading', heading))
-        blocks.append(('action', f'Saldo pendente · NF-e {establishment(invoice["cnpj"])}'
-                                 f' · Pedido {establishment(order["supplier_cnpj"])}.'))
-        if order.get('items_error'):
-            blocks.append(('body', order['items_error']))
+        blocks.append(('action', f'Conferir CNPJ do fornecedor · NF-e {establishment(invoice["cnpj"])}'
+                                 f' · pedido {establishment(order["supplier_cnpj"])}.'))
         for row, status, item in products:
+            shown_lines.add(item['line'])
             unit = row.get('unit') or 'unidade ausente'
-            reference = row.get('reference') or 'ausente'
             quantity = short_quantity(finite_quantity(row['qty'], row['sku']))
-            blocks.append(('body', f'{status} · SKU {row["sku"]} · Ref. {reference}'
-                                   f' · {quantity} {unit} · {row["name"]}'))
-            if item:
-                ref = invoice_description_reference(item)
-                reference_note = f' · Ref. na descrição {ref}' if ref else ''
-                blocks.append(('note', f'NF-e · {short_quantity(item["qty"])} {item["unit"]}'
-                                       f'{reference_note} · {item["name"]}'))
-    return blocks
+            if status == 'Produto divergente':
+                blocks.append(('body', f'{status} · SKU {row["sku"]} · Ref. {row.get("reference") or "ausente"}'
+                                       f' · {row["name"]}'))
+            else:
+                blocks.append(('body', f'SKU {row["sku"]} · {item["name"]} · {status}.'))
+            label = 'Conferir unidade' if unit_key(unit) != unit_key(item['unit']) else 'Quantidades'
+            blocks.append(('action' if label == 'Conferir unidade' else 'note',
+                           f'{label} · NF-e {short_quantity(item["qty"])} {item["unit"]}'
+                           f' · pedido {quantity} {unit}.'))
+    return blocks, shown_lines
 
 
 def summary_report(invoice, source):
     title = ('title', f'NF-e {invoice["number"]}')
-    related = related_order_blocks(invoice, source)
-    if related and not source['orders'] and source['complete']:
-        return [title] + related
     results, actions, notes, _, provisional = evaluate_with_differences(invoice, source)
-    if results and results[0][2] == 'Consulta incompleta':
+    assigned_lines = {item['line'] for item, _, _, _ in results if item.get('matched_order')}
+    related, shown_lines = related_order_blocks(invoice, source, assigned_lines)
+    if results and results[0][2] == 'Consulta incompleta' and (source['orders'] or not source['complete']):
         return [title, ('heading', 'Conferência incompleta')] + [
             ('body', detail) for detail in (source.get('catalog_notes') or notes)] + related
-    if not source['orders']:
+    if not source['orders'] and not related:
         return [title, ('heading', 'Nenhum pedido encontrado')]
+    if not source['orders']:
+        results = [(item, '', 'Item não localizado nos pedidos consultados', ()) for item in invoice['items']]
 
     by_order = defaultdict(list)
     unmatched = []
@@ -612,7 +636,7 @@ def summary_report(invoice, source):
         else:
             unmatched.append((item, sku, status, selection))
     blocks = [title]
-    if not by_order:
+    if not by_order and not related:
         if any(status == 'Verificar pedido' for _, _, status, _ in unmatched):
             blocks.append(('heading', 'Confirme o pedido dos SKUs que aparecem em mais de um pedido'))
         else:
@@ -649,6 +673,7 @@ def summary_report(invoice, source):
         elif not units_complete and not pending:
             blocks.append(('action', 'Verificar unidade dos produtos sem unidade informada no pedido.'))
 
+    unmatched = [row for row in unmatched if row[0]['line'] not in shown_lines]
     if unmatched:
         blocks.append(('heading', 'Itens da NF-e sem pedido confirmado'))
         for item, sku, status, selection in unmatched:
