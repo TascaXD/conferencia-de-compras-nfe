@@ -15,7 +15,7 @@ from atualizar_conferencia import ARQUIVOS_MINIMOS, MANIFESTO, escolher_versao, 
 from autorizacao_leitor import consulta_autorizada
 from conferencia import evaluate, failure_report, read_invoice, reader_request, report, summary_report
 from consultar_intersig import (ConsultaIncompleta, confirm_separation_header, recover_barcode, recover_numeric_cell,
-                              order_items, order_total, order_total_column, prioritize_orders, query_invoice,
+                              order_items, order_source, order_total, order_total_column, prioritize_orders, query_invoice,
                               read_invoice_orders, read_order_list,
                               separation_footer_total, separation_grid_geometry)
 from importar_pedidos import import_orders, supplier_cnpj_from_report, supplier_relationship
@@ -47,7 +47,8 @@ class PrioridadeDePedidosTests(unittest.TestCase):
             ('nota dividida', [tv, cable], [GTIN, OTHER_GTIN], [0, 1]),
             ('linha faltante', [tv, cable], [GTIN, unrelated_gtin], [0, 1, 2]),
             ('GTIN duplicado', [tv], [GTIN, GTIN], [0, 1, 2]),
-            ('F7 ilegível', [tv], [GTIN, None], [0, 1, 2]),
+            ('F7 ilegível com toda a nota localizada', [tv], [GTIN, None], [0, 1]),
+            ('F7 ilegível com item faltante', [tv, cable], [GTIN, None], [0, 1, 2]),
             ('NF-e sem GTIN válido', [dict(tv, gtin='')], [GTIN, OTHER_GTIN], [0, 1, 2]),
             ('variante conflitante', [dict(tv, name='TV 220 V A1234')], [GTIN, OTHER_GTIN], [0, 1, 2]),
         ]
@@ -70,8 +71,10 @@ class PrioridadeDePedidosTests(unittest.TestCase):
                       patch.object(reader.u, 'IsWindowEnabled', return_value=True),
                       patch.object(reader, 'supplier_in_matricial', return_value='12345678000222') as f3,
                       patch.object(reader, 'view_order_items', side_effect=items)):
-                    read_invoice_orders(invoice, candidates, 1, 2, 3, 'FORNECEDOR')
+                    captured = read_invoice_orders(invoice, candidates, 1, 2, 3, 'FORNECEDOR')
                     self.assertEqual([call.args[1] for call in f3.call_args_list], expected)
+                    marked = [order['id'] for order in captured if order.get('priority_unreadable')]
+                    self.assertEqual(marked, ['12'] if codes[1] is None and len(expected) == 2 else [])
 
     def test_xml_longo_ultrapassa_otimizacao_sem_estourar_canal_do_leitor(self):
         product = dict(gtin=GTIN, code='1234', name='Componente ' + 'X' * 100)
@@ -207,7 +210,7 @@ class GradeF7Tests(unittest.TestCase):
                 order_items(1)
 
     def test_leitor_autorizado_antigo_precisa_de_atualizacao(self):
-        for version in (9, 10, 11, 12, 13, 14, 15, 16):
+        for version in (9, 10, 11, 12, 13, 14, 15, 16, 17):
             with self.subTest(version=version), patch('autorizacao_leitor.leitor_instalado',
                                                       return_value=(Path('leitor'), version)):
                 with self.assertRaisesRegex(ValueError, 'Instalar Leitor.ps1') as error:
@@ -688,6 +691,17 @@ class EstabelecimentoTests(unittest.TestCase):
         self.assertIn('Pedidos candidatos: 100, 200.', rendered)
         self.assertEqual(rendered.count('180 MT'), 1)
         self.assertNotIn('Quantidades ·', rendered)
+        self.assertNotIn('Ajustar quantidade', rendered)
+
+    def test_parada_com_f7_ilegivel_preserva_candidato_e_bloqueia_ajustes(self):
+        self.order['items'][0].update(gtin=GTIN, qty='180', unit='MT')
+        unreadable = dict(self.order, id='200', items=[], items_error='SKU ilegível', priority_unreadable=True)
+        self.source = order_source(self.invoice, [self.order, unreadable], '')
+        self.assertFalse(self.source['complete'])
+        rendered = self.display()
+        self.assertIn('Conferência incompleta', rendered)
+        self.assertIn('Pedido 100 · Matriz', rendered)
+        self.assertIn('Pedido 200 · itens sem conferência no F7', rendered)
         self.assertNotIn('Ajustar quantidade', rendered)
 
     def test_referencia_alfanumerica_precisa_ser_o_modelo_completo(self):

@@ -642,7 +642,7 @@ def branch_priority(branch, destination):
 def priority_orders_cover_invoice(products, orders, destination):
     from importar_pedidos import confirmed_description_reference, conflicting_attributes, gtin
 
-    if not isinstance(products, list) or not products or any(order.get('items_error') for order in orders):
+    if not isinstance(products, list) or not products:
         return False
     rows = [row for order in orders for row in order['items']]
     preferred_skus = {row['sku'] for order in orders if branch_priority(order['branch'], destination) == 0
@@ -880,6 +880,9 @@ def read_invoice_orders(invoice, entries, main, edit, grid, search):
         if can_stop_after_priority and branch_priority(branch, destination) == 2:
             can_stop_after_priority = False  # Só avalie na passagem para os demais pedidos.
             if priority_orders_cover_invoice(invoice.get('products'), captured, destination):
+                for order in captured:
+                    if order.get('items_error'):
+                        order['priority_unreadable'] = True
                 break
         identity = supplier_in_matricial(grid, index, number)
         relationship = supplier_relationship(invoice['cnpj'], identity)
@@ -899,13 +902,16 @@ def order_source(invoice, captured, search_error):
 
     orders, related_orders, notes = [], [], []
     for order in captured:
-        if order['supplier_cnpj'] == cnpj(invoice['cnpj']):
+        exact = order['supplier_cnpj'] == cnpj(invoice['cnpj'])
+        if exact:
             orders.append(order)
-            if order.get('items_error'):
-                notes.append(f'Pedido {order["id"]} · {order["items_error"]}')
         else:
             related_orders.append(order)
-    if notes:
+        if order.get('priority_unreadable'):
+            notes.append(f'Pedido {order["id"]} · itens sem conferência no F7.')
+        elif exact and order.get('items_error'):
+            notes.append(f'Pedido {order["id"]} · {order["items_error"]}')
+    if notes and orders:
         notes.insert(0, 'Pedidos com CNPJ confirmado: ' + ', '.join(order['id'] for order in orders) + '.')
     if search_error:
         notes.append(search_error)
