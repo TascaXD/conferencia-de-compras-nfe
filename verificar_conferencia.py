@@ -14,7 +14,7 @@ from PIL import Image, ImageDraw
 from atualizar_conferencia import ARQUIVOS_MINIMOS, MANIFESTO, escolher_versao, instalar_versao, versao_em
 from autorizacao_leitor import consulta_autorizada
 from conferencia import evaluate, failure_report, read_invoice, reader_request, report, summary_report
-from consultar_intersig import (ConsultaIncompleta, confirm_separation_header, recover_barcode,
+from consultar_intersig import (ConsultaIncompleta, confirm_separation_header, recover_barcode, recover_numeric_cell,
                               order_items, order_total, order_total_column, prioritize_orders, query_invoice,
                               read_invoice_orders, read_order_list,
                               separation_footer_total, separation_grid_geometry)
@@ -207,12 +207,24 @@ class GradeF7Tests(unittest.TestCase):
                 order_items(1)
 
     def test_leitor_autorizado_antigo_precisa_de_atualizacao(self):
-        for version in (9, 10, 11, 12, 13, 14, 15):
+        for version in (9, 10, 11, 12, 13, 14, 15, 16):
             with self.subTest(version=version), patch('autorizacao_leitor.leitor_instalado',
                                                       return_value=(Path('leitor'), version)):
                 with self.assertRaisesRegex(ValueError, 'Instalar Leitor.ps1') as error:
                     consulta_autorizada({}, None)
                 self.assertNotRegex(str(error.exception), r'\bv\d+')
+
+    def test_recuperacao_de_celula_exige_duas_leituras_e_respeita_conflito(self):
+        image = Image.new('RGB', (20, 20), 'white')
+        for original, rereads, expected in [
+            (['O', ''], ['000123', '000123'], '000123'),
+            (['000128', 'O'], ['000123', '000123'], ''),
+            (['O', ''], ['000123', '000128'], ''),
+        ]:
+            with (self.subTest(original=original, rereads=rereads),
+                  patch('consultar_intersig.isolated_cell', side_effect=original),
+                  patch('consultar_intersig.read_isolated_number', side_effect=rereads)):
+                self.assertEqual(recover_numeric_cell(image, (0, 0, 18, 18), '', r'[0-9]{6}'), expected)
 
     def test_grade_com_divisorias_sombreadas_e_colunas_extras(self):
         image = Image.new('RGB', (360, 120), 'white')

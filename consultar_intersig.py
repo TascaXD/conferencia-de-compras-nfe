@@ -194,7 +194,19 @@ def recover_numeric_cell(image, bounds, value, pattern):
         return value
     normal = isolated_cell(image, bounds).replace(' ', '')
     enlarged = isolated_cell(image, bounds, scale=3).replace(' ', '')
-    return normal if normal == enlarged and re.fullmatch(pattern, normal) else ''
+    if normal == enlarged and re.fullmatch(pattern, normal):
+        return normal
+    if all(re.fullmatch(pattern, reading) for reading in (normal, enlarged)):
+        return ''
+
+    from PIL import ImageOps
+
+    grayscale = ImageOps.autocontrast(ImageOps.grayscale(image.crop(bounds)))
+    readings = [read_isolated_number(grayscale, scale) for scale in (2, 3)]
+    if readings[0] == readings[1] and re.fullmatch(pattern, readings[0]):
+        if not any(re.fullmatch(pattern, value) and value != readings[0] for value in (normal, enlarged)):
+            return readings[0]
+    return ''
 
 
 def read_isolated_number(cell, scale):
@@ -353,8 +365,12 @@ def order_items(dialog):
         unit = unit.upper() if unit.upper() in unit_codes else ''
         sku = recover_numeric_cell(image, bounds(1), sku, r'[0-9]{3,10}')
         qty = recover_numeric_cell(image, bounds(6), qty.replace(' ', ''), QUANTIDADE_F7)
+        if not name:
+            name = isolated_cell(image, bounds(4), scale=2).strip()
         if not sku or not name or not qty or decimal_br(qty) <= 0:
-            raise ConsultaIncompleta(f'SKU ou quantidade ilegível na linha {offset + 1} do F7.')
+            missing = ', '.join(field for field, valid in (
+                ('SKU', sku), ('descrição', name), ('quantidade', qty and decimal_br(qty) > 0)) if not valid)
+            raise ConsultaIncompleta(f'Campo ilegível na linha {offset + 1} do F7: {missing}.')
         if not confirm_order_quantity(image, bounds(6), qty):
             raise ConsultaIncompleta(f'Quantidade da linha {offset + 1} (SKU {sku}) não confirmada em duas leituras do F7.')
         barcode = recover_barcode(image, bounds(2), barcode, sku)
