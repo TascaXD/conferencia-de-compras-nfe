@@ -41,7 +41,8 @@ def read_invoice(path):
     value = lambda field: info.findtext(field, default='')
     invoice = dict(key=info.get('Id', '').removeprefix('NFe'), number=value('{*}ide/{*}nNF'),
                    supplier=value('{*}emit/{*}xNome'), cnpj=value('{*}emit/{*}CNPJ'),
-                   recipient=value('{*}dest/{*}CNPJ'), items=[])
+                   recipient=value('{*}dest/{*}CNPJ'),
+                   total=value('{*}total/{*}ICMSTot/{*}vNF'), items=[])
     seen_lines = set()
     for position, detail in enumerate(info.findall('{*}det'), 1):
         line = detail.get('nItem', '').strip()
@@ -677,7 +678,7 @@ def live_source(invoice, cancel=None, on_progress=None):
         raise ValueError('Consulta cancelada.')
     pid = identificar_vendas()
     request = dict(pid=pid, invoice={
-        key: invoice[key] for key in ('key', 'supplier', 'cnpj')})
+        key: invoice.get(key, '') for key in ('key', 'supplier', 'cnpj', 'recipient', 'total')})
     with tempfile.TemporaryDirectory() as directory:
         result = Path(directory) / 'resultado.json'
         result.touch()

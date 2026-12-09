@@ -15,7 +15,8 @@ from atualizar_conferencia import ARQUIVOS_MINIMOS, MANIFESTO, escolher_versao, 
 from autorizacao_leitor import consulta_autorizada
 from conferencia import evaluate, failure_report, read_invoice, report, summary_report
 from consultar_intersig import (ConsultaIncompleta, confirm_separation_header, recover_barcode,
-                              order_items, separation_footer_total, separation_grid_geometry)
+                              order_items, order_total, order_total_column, prioritize_orders, read_order_list,
+                              separation_footer_total, separation_grid_geometry)
 from importar_pedidos import import_orders, supplier_cnpj_from_report, supplier_relationship
 from origem_intersig import selecionar_vendas
 from sessao_intersig import EstadoSessao, classificar_janelas, visualizacao_retomavel
@@ -30,6 +31,43 @@ def gtin_with_check_digit(body):
 GTIN = gtin_with_check_digit('200123456789')
 OTHER_GTIN = gtin_with_check_digit('200123456788')
 INVALID_GTIN = GTIN[:-1] + str((int(GTIN[-1]) + 1) % 10)
+
+
+class PrioridadeDePedidosTests(unittest.TestCase):
+    def test_prioriza_filial_e_aproximacao_sem_descartar_outros_pedidos(self):
+        entries = [(0, '100', 'Matriz', Decimal('5583.90')),
+                   (1, '101', 'Filial SC', Decimal('5500.00')),
+                   (2, '102', 'TODAS', Decimal('5580.00')),
+                   (3, '103', 'Filial SC', None)]
+        invoice = dict(recipient='04912543000306', total='5583.90')
+        self.assertEqual(prioritize_orders(entries, invoice), [entries[i] for i in (2, 1, 3, 0)])
+        self.assertEqual(prioritize_orders(entries, {**invoice, 'recipient': ''}),
+                         [entries[i] for i in (0, 2, 1, 3)])
+        self.assertEqual(prioritize_orders(entries, {**invoice, 'total': ''}),
+                         [entries[i] for i in (1, 2, 3, 0)])
+
+    def test_coluna_e_valor_precisam_ser_reconhecidos(self):
+        self.assertEqual(order_total_column(['Qtd.', 'Total Geral', 'Desconto']), 1)
+        self.assertIsNone(order_total_column(['Quantidade', 'Valor unitário']))
+        self.assertIsNone(order_total_column(['Valor Total', 'Total Geral']))
+        self.assertEqual(order_total('R$ 5.583,90'), Decimal('5583.90'))
+        self.assertIsNone(order_total('5.583,9O'))
+
+    def test_lista_preserva_pedido_quando_valor_muda_entre_leituras(self):
+        image = Image.new('RGB', (110, 44), 'white')
+        for x in (10, 30, 50, 70, 90, 105):
+            image.putpixel((x, 2), (192, 192, 192))
+        header = [['Empresa', 'Pedido', 'Data', 'Fornecedor', 'Total Geral']]
+        with (patch('consultar_intersig.capture', return_value=image),
+              patch('consultar_intersig.words', return_value=[]),
+              patch('consultar_intersig.total_da_lista', return_value=1),
+              patch('consultar_intersig.time.sleep'),
+              patch('consultar_intersig.read_cells', side_effect=[
+                  header, [['03 / FILIAL SC', '01234', '5.583,90']],
+                  header, [['03 / FILIAL SC', '01234', '5.583,80']],
+              ]) as cells):
+            self.assertEqual(read_order_list(1, 2), [(0, '01234', 'FILIAL SC', None)])
+            self.assertEqual(cells.call_args.args[-1], [0, 1, 4])
 
 
 class AtualizacaoRemotaTests(unittest.TestCase):

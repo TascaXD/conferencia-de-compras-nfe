@@ -583,7 +583,38 @@ def total_da_lista(snapshot):
     return None
 
 
-def read_order_list(form, grid, search):
+DESTINATION_BRANCHES = {'04912543000306': 'FILIAL SC'}
+ORDER_TOTAL_HEADERS = {'TOTAL GERAL', 'VALOR TOTAL', 'VLR TOTAL', 'TOTAL DO PEDIDO'}
+
+
+def order_total_column(headers):
+    candidates = [index for index, label in enumerate(headers) if clean(label) in ORDER_TOTAL_HEADERS]
+    return candidates[0] if len(candidates) == 1 else None
+
+
+def order_total(value):
+    value = value.removeprefix('R$').strip().replace(' ', '')
+    if re.fullmatch(r'(?:[0-9]+|[0-9]{1,3}(?:\.[0-9]{3})+),[0-9]{2}', value):
+        return decimal_br(value)
+    return None
+
+
+def prioritize_orders(entries, invoice):
+    destination = DESTINATION_BRANCHES.get(invoice.get('recipient'))
+    raw_total = invoice.get('total', '')
+    target = Decimal(raw_total) if isinstance(raw_total, str) and re.fullmatch(
+        r'[0-9]{1,15}(?:\.[0-9]{1,2})?', raw_total) else None
+
+    def priority(entry):
+        _, _, branch, total = entry
+        preferred_branch = not destination or clean(branch) in (destination, 'TODAS')
+        difference = abs(total - target) if total is not None and target is not None else Decimal('Infinity')
+        return not preferred_branch, difference
+
+    return sorted(entries, key=priority)
+
+
+def read_order_list(form, grid):
     """Exige a mesma lista em duas leituras antes de abrir qualquer pedido."""
     previous = None
     for _ in range(4):
@@ -599,17 +630,24 @@ def read_order_list(form, grid, search):
             borders = [x for x in range(1, img.width - 1) if img.getpixel((x, 2)) == (192, 192, 192)]
             if len(borders) < 5 or count * 21 + 21 > img.height:
                 raise ConsultaIncompleta('A lista de pedidos excede a página que o app consegue ler.')
-            for index, (branch, number, vendor) in enumerate(read_cells(img, borders, count, 21, 21, [0, 1, 3])):
-                if not number.isascii() or not number.isdecimal() or '/' not in branch or not vendor:
+            columns = list(range(len(borders) - 1))
+            headers, = read_cells(img, borders, 1, 21, 0, columns)
+            total_column = order_total_column(headers)
+            fields = [0, 1] + ([total_column] if total_column is not None else [])
+            for index, (branch, number, *amount) in enumerate(read_cells(img, borders, count, 21, 21, fields)):
+                if not number.isascii() or not number.isdecimal() or '/' not in branch:
                     raise ConsultaIncompleta('Alguma linha da lista de pedidos ficou ilegível.')
-                if clean(search) in clean(vendor).split():
-                    entries.append((index, number, branch.split('/', 1)[1].strip()))
-            if len(entries) != count or len({number.lstrip('0') for _, number, _ in entries}) != count:
-                raise ConsultaIncompleta('A lista contém fornecedor ou código que não pôde ser confirmado.')
-        current = (count, entries)
-        if current == previous:
-            return entries
-        previous = current
+                # A razão social da grade pode estar truncada ou mal reconhecida.
+                # O F3 confirma o CNPJ no relatório de cada pedido.
+                entries.append((index, number, branch.split('/', 1)[1].strip(),
+                                order_total(amount[0]) if amount else None))
+            if len({entry[1].lstrip('0') for entry in entries}) != count:
+                raise ConsultaIncompleta('A lista contém códigos de pedido repetidos ou ilegíveis.')
+        identity = [entry[:3] for entry in entries]
+        if previous is not None and identity == [entry[:3] for entry in previous]:
+            return [entry[:3] + (entry[3] if entry[3] == prior[3] else None,)
+                    for entry, prior in zip(entries, previous)]
+        previous = entries
     raise ConsultaIncompleta('Não foi possível confirmar a lista. Verifique se a empresa está em TODAS '
                              'na tela de Pedidos e tente novamente.')
 
@@ -741,7 +779,7 @@ def query_invoice(invoice):
     post(edit, 0x0100, 13)
     post(edit, 0x0101, 13)
     grid = one(children(form, 'TDBGrid'), 'A grade de pedidos não foi identificada.')
-    entries = read_order_list(form, grid, search)
+    entries = read_order_list(form, grid)
     if control_text(edit) != search:
         raise ConsultaIncompleta('O filtro do fornecedor mudou durante a consulta.')
     if not entries:
@@ -756,7 +794,7 @@ def read_invoice_orders(invoice, entries, main, edit, grid, search):
 
     orders, related_orders, notes = [], [], []
     complete = True
-    for index, number, branch in entries:
+    for index, number, branch, _ in prioritize_orders(entries, invoice):
         if control_text(edit) != search or not u.IsWindowEnabled(main):
             raise ConsultaIncompleta('A tela do Intersig mudou durante a consulta.')
         identity = supplier_in_matricial(grid, index, number)
@@ -782,7 +820,7 @@ def read_invoice_orders(invoice, entries, main, edit, grid, search):
     if not complete:
         notes.insert(0, 'Pedidos com CNPJ confirmado: ' + ', '.join(order['id'] for order in orders) + '.')
     return dict(invoice_key=invoice['key'], supplier_cnpj=orders[0]['supplier_cnpj'] if orders else '',
-                orders=orders, related_orders=related_orders, branches={'04912543000306': 'FILIAL SC'},
+                orders=orders, related_orders=related_orders, branches=DESTINATION_BRANCHES,
                 complete=complete, catalog_notes=notes)
 
 

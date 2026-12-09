@@ -13,7 +13,8 @@ from uuid import uuid4
 from canal_leitor import limite_resposta, nome_canal, pid_do_canal
 
 
-VERSAO_LEITOR = 10
+VERSAO_LEITOR = 12
+VERSAO_MINIMA = 10
 
 
 class ExecucaoElevada(c.Structure):
@@ -79,7 +80,7 @@ def aceitar_leitor(pipe, process, cancel, deadline):
 
 def consulta_autorizada(request, cancel, on_progress=None):
     pasta, versao = leitor_instalado()
-    if versao != VERSAO_LEITOR:
+    if versao < VERSAO_MINIMA:
         raise ValueError('Atualize o leitor do Intersig neste computador para conferir as quantidades do F7.')
     identifier = uuid4().hex
     kernel = c.windll.kernel32
