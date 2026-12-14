@@ -130,3 +130,7 @@ A raiz do repositório é a pasta do app. Registre um commit após validar cada 
 - Leitor protegido v20. A busca recebe a unidade do XML quando há dados para parada antecipada. O leitor compartilha as regras de tensão de entrada e saída, fibras, modelo, capacidade e embalagem.
 - CX/10 indica embalagem. Conflitos de fator exigem revisão. Pedidos relacionados preservam os candidatos de CNPJ exato e as linhas pendentes do XML mesmo com falha no F7.
 - A recuperação do cache e a republicação tratam falhas internas de descompressão. A validação SHA-256 na sessão remota depende do atualizador efetivamente usado naquela sessão.
+
+### Quinta auditoria
+
+Leitor protegido v21. A conferência usa o tipo de embalagem e o fator declarado, compara variantes entre linhas fiscais do mesmo SKU antes de somar e confere saída elétrica, cor e conexão. A regressão de embalagens combina oito grafias por lado, dois fatores, duas quantidades e presença ou ausência de código de barras. O resumo de produto divergente mostra os dois documentos.

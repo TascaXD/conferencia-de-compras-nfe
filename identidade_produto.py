@@ -10,12 +10,20 @@ MODEL_TOKEN = r'[A-Z0-9]+(?:[._/-]+[A-Z0-9]+)*'
 SPECIFICATION_TOKEN = re.compile(r'[0-9]+(?:[.,][0-9]+)?(?:V(?:AC|DC)?|W|A|MA|MAH|MM|CM|GB|TB|HZ|KHZ|MHZ|GHZ)')
 
 
-PACK_TOKEN = re.compile(r'(?:CX|CAIXA|PCT|PACOTE|KIT|UN|UND)/\d+(?:UN|UND|PCS?)?')
-PACK_FACTOR = re.compile(r'\b(?:CX|CAIXA|PCT|PACOTE)\s*(?:/|COM\s+|C/)\s*([1-9]\d*)\b', re.I)
+PACK_UNITS = {'CX': 'CX', 'CAIXA': 'CX', 'PCT': 'PCT', 'PACOTE': 'PCT'}
+COUNT_UNIT = r'(?:UN(?:D|ID(?:ADES?)?)?|PCS?|PÇS?|FLS?|FOLHAS?|PEÇAS?)'
+PACK_TOKEN = re.compile(rf'(?:(?:CX|CAIXA|PCT|PACOTE|KIT|UN|UND|C)/\d+{COUNT_UNIT}?|\d+{COUNT_UNIT})')
+PACK_FACTOR = re.compile(
+    rf'(?<![\w/])(?:(?:CX|CAIXA|PCT|PACOTE)\.?\s*(?:/|COM\s+|C\s*/)|C\s*/)'
+    rf'\s*([1-9]\d*)\s*{COUNT_UNIT}?\b', re.I)
 
 
 def pack_sizes(name):
     return {int(size) for size in PACK_FACTOR.findall(name)}
+
+
+def pack_unit(unit):
+    return PACK_UNITS.get((unit or '').strip().upper().rstrip('.'))
 
 
 def model_tokens(text):
@@ -184,8 +192,13 @@ def specification_conflicts(fiscal, ordered):
         return extract(without_compatibility(name)) or extract(name.upper())
 
     differences = []
-    voltages = [voltage_roles(without_compatibility(name) if voltage_ranges(without_compatibility(name))
-                               else name) for name in (fiscal, ordered)]
+    voltages = []
+    for name in (fiscal, ordered):
+        roles = voltage_roles(name)
+        subject = without_compatibility(name)
+        if 'unknown' in roles and voltage_ranges(subject):
+            roles = voltage_roles(subject)
+        voltages.append(roles)
     if not voltages_match(*voltages):
         differences.append('tensão')
     for label, extract, compatible in (
@@ -204,6 +217,18 @@ def specification_conflicts(fiscal, ordered):
         if comparable or ('' in (first.keys() | second.keys()) and values[0] != values[1]):
             differences.append('capacidade' + (f' de {", ".join(sorted(comparable))}' if comparable else ''))
     return differences
+
+
+def explicit_variants(name):
+    subject = without_compatibility(name)
+    colors = set(re.findall(r'\b(PRET|BRANC|VERMELH|AMAREL|ROX)[OA]\b', subject))
+    colors.update(re.findall(r'\b(?:AZUL|VERDE|ROSA|PRATA|CINZA)\b', subject))
+    modes = set()
+    if re.search(r'\b(?:SEM\s+|S/\s*)FIOS?\b|\b(?:WIRELESS|BLUETOOTH)\b', subject):
+        modes.add('sem fio')
+    if re.search(r'\b(?:COM\s+|C/\s*)FIOS?\b|\bWIRED\b', subject):
+        modes.add('com fio')
+    return colors, modes
 
 
 def product_conflicts(item, row, same_barcode=False, validated_model='', supplier_code=False):
@@ -227,7 +252,12 @@ def product_conflicts(item, row, same_barcode=False, validated_model='', supplie
         if not fiscal_models & ordered_models and reference and reference in (fiscal_targets | order_targets):
             return ['modelo citado por compatibilidade']
     differences = specification_conflicts(item['name'], row['name'])
-    if (item.get('unit') or '').upper().strip() == (row.get('unit') or '').upper().strip() in ('CX', 'PCT'):
+    first, second = (explicit_variants(record['name']) for record in (item, row))
+    for label, left, right in zip(('cor', 'conexão'), first, second):
+        if left and right and left.isdisjoint(right):
+            differences.append(label)
+    unit = pack_unit(item.get('unit'))
+    if unit and unit == pack_unit(row.get('unit')):
         fiscal_sizes, order_sizes = (pack_sizes(record['name']) for record in (item, row))
         if (fiscal_sizes or order_sizes) and (fiscal_sizes != order_sizes or len(fiscal_sizes) != 1):
             differences.append('embalagem')

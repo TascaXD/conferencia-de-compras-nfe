@@ -14,7 +14,7 @@ from importar_pedidos import (cnpj, confirmed_description_reference, gtin,
                              import_orders, supplier_relationship)
 
 
-from identidade_produto import (PACK_TOKEN, pack_sizes, declared_product_models, invoice_models, model_differences,
+from identidade_produto import (PACK_TOKEN, pack_sizes, pack_unit, declared_product_models, invoice_models, model_differences,
                                  model_tokens, model_warnings, own_model_tokens, product_conflicts,
                                  suffix_difference, without_compatibility)
 
@@ -121,6 +121,8 @@ def finite_quantity(value, sku):
 
 def unit_key(value):
     value = str(value or '').strip().upper()
+    if pack_unit(value):
+        return pack_unit(value)
     return 'UN' if value in {'UN', 'UND', 'UNID', 'PC', 'PCA', 'PÇA'} else value
 
 
@@ -331,8 +333,6 @@ def evaluate_with_differences(invoice, source, choices=None):
                 observations.append(f'SKU {sku} · NF-e em {item["unit"]}, pedido {order["id"]} '
                                     f'em {row.get("unit") or "unidade não informada"}.')
             else:
-                applied[(order['id'], sku)] += amount
-                used.add(order['id'])
                 status = f'Vinculado ao pedido {order["id"]}'
                 evidence = []
                 if manual_choice:
@@ -355,6 +355,20 @@ def evaluate_with_differences(invoice, source, choices=None):
                 item = {**item, 'matched_order': order['id'],
                         'link': {'row': row, 'quantity': amount, 'evidence': ' + '.join(evidence)}}
         results.append((item, sku, status, []))
+    linked_groups = defaultdict(list)
+    for index, (item, sku, _, _) in enumerate(results):
+        if 'link' in item:
+            linked_groups[item['matched_order'], sku].append(index)
+    for (order_id, sku), indices in linked_groups.items():
+        if conflicting_invoice_lines([results[index][0] for index in indices]):
+            holds.add(sku)
+            for index in indices:
+                item = results[index][0]
+                results[index] = (item, sku, 'Verificar SKU · linhas da NF-e divergentes', [])
+                item['matched_row'] = item.pop('link')['row']
+            continue
+        used.add(order_id)
+        applied[order_id, sku] = sum(results[index][0]['link']['quantity'] for index in indices)
     unmatched = any(not item.get('matched_order') for item, _, _, _ in results)
     if hold_all:
         observations.append('Saldos suspensos. Há item sem identificação suficiente para determinar quais pedidos ele afeta.')
@@ -533,6 +547,8 @@ def order_action(action, order_rows):
 def pending_action(item, sku, status):
     name = f'{short_quantity(item["qty"])} {item["unit"]} · {item["name"]}'
     product = f'SKU {sku}' if sku else name
+    if status == 'Verificar SKU · linhas da NF-e divergentes':
+        return f'{status} · SKU {sku} · {name}'
     if status == 'Verificar pedido':
         return f'{status} · {product} · Pedidos candidatos: {", ".join(item["candidate_orders"])}.'
     if status in ('Verificar embalagem', 'Unidade do pedido ausente'):
@@ -623,10 +639,7 @@ def related_products(order_item, invoice_items):
     return [('Produto divergente', similar[0])] if len(similar) == 1 else []
 
 
-def group_related_invoice_lines(matches):
-    # Agrupa apenas dentro de uma mesma linha de pedido já identificada.
-    matches = list(matches)
-    confirmed = [item for status, item in matches if not status.startswith(('Verificar SKU', 'Produto divergente'))]
+def conflicting_invoice_lines(confirmed):
     uncertain = set()
     for index, first in enumerate(confirmed):
         for second in confirmed[index + 1:]:
@@ -635,6 +648,14 @@ def group_related_invoice_lines(matches):
             a, b = gtin(first['gtin']), gtin(second['gtin'])
             if (a and b and a != b) or product_conflicts(first, second, bool(a and a == b)):
                 uncertain.update((first['line'], second['line']))
+    return uncertain
+
+
+def group_related_invoice_lines(matches):
+    # Agrupa apenas dentro de uma mesma linha de pedido já identificada.
+    matches = list(matches)
+    confirmed = [item for status, item in matches if not status.startswith(('Verificar SKU', 'Produto divergente'))]
+    uncertain = conflicting_invoice_lines(confirmed)
     groups = {}
     for status, item in matches:
         if item['line'] in uncertain:
@@ -737,7 +758,8 @@ def related_order_blocks(invoice, source, assigned_lines=()):
             quantity = short_quantity(finite_quantity(row['qty'], row['sku']))
             if status == 'Produto divergente':
                 blocks.append(('body', f'{status} · SKU {row["sku"]} · Ref. {row.get("reference") or "ausente"}'
-                                       f' · {row["name"]}'))
+                                       f' · {row["name"]} · {quantity} {unit}'))
+                blocks.append(('body', f'NF-e {short_quantity(item["qty"])} {item["unit"]} · {item["name"]}'))
             elif status.startswith('Verificar SKU'):
                 blocks.append(('action', f'{status} · candidato SKU {row["sku"]} · {row["name"]}. '
                                f'NF-e {short_quantity(item["qty"])} {item["unit"]} · {item["name"]}.'))
