@@ -1,6 +1,7 @@
 """Baixa uma versão publicada e abre o conferidor a partir do disco local."""
 from hashlib import file_digest
 import json
+import zlib
 import os
 from pathlib import Path
 import re
@@ -137,7 +138,7 @@ def instalar_versao(origem, cache):
 def escolher_versao(origem, cache, copia_inicial):
     try:
         return instalar_versao(origem, cache), None
-    except (OSError, BadZipFile, ValueError) as erro:
+    except (OSError, BadZipFile, zlib.error, ValueError) as erro:
         motivo = str(erro)
     try:
         anterior = cache / versao_em(cache)

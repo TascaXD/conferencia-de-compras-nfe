@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+import zlib
 from unittest.mock import patch
 from zipfile import BadZipFile, ZipFile
 
@@ -83,6 +84,10 @@ class PrioridadeDePedidosTests(unittest.TestCase):
 
         entries = [(0, '11', 'FILIAL SC', None), (1, '12', 'MATRIZ', None)]
         for name, conflict in (
+                ('CABO HDMI 2M AB2450', 'ADAPTADOR HDMI VGA AB2450'),
+                ('FONTE ENTRADA 100-240V SAIDA 19V', 'FONTE ENTRADA 100-240V SAIDA 12V'),
+                ('TABLET AB2450 PRO', 'TABLET MODELO AB2451 PLUS'),
+                ('PC 16GB RAM PARA JOGOS SSD 512GB', 'PC 16GB RAM PARA JOGOS SSD 256GB'),
                 ('TABLET AB2450-PRO', 'TABLET AB2450'),
                 ('SMARTPHONE AB2450 256GB', 'SMARTPHONE AB2450 128GB'),
                 ('IMPRESSORA AB2450', 'TONER COMPATÍVEL COM AB2450')):
@@ -221,6 +226,12 @@ class AtualizacaoRemotaTests(unittest.TestCase):
                 self.assertEqual((instalada / nome).read_text(), 'teste')
             invalida = '012345abcdef'
             (origem / 'atual.txt').write_text(invalida, encoding='ascii')
+            (pacotes / f'{invalida}.zip').write_bytes((pacotes / f'{versao}.zip').read_bytes())
+            with patch.object(ZipFile, 'extractall', side_effect=zlib.error('falha simulada')):
+                anterior, aviso = escolher_versao(origem, cache, raiz / 'copia inicial')
+                self.assertEqual(anterior, instalada)
+                self.assertIn('falha simulada', aviso)
+                self.assertEqual(versao_em(cache), versao)
             (pacotes / f'{invalida}.zip').write_bytes(b'corrompido')
             escolhida, motivo = escolher_versao(origem, cache, raiz / 'copia inicial')
             self.assertEqual(escolhida, instalada)
@@ -598,6 +609,58 @@ class ConferenciaTests(unittest.TestCase):
         self.item['code'] = 'AB2451-PRO'
         self.assertNotIn('Conferir modelo', self.summary())
 
+    def test_identidade_e_embalagem_sem_ajuste_indevido(self):
+        cases = [
+            ('CABO HDMI 2M AB2450', 'ADAPTADOR HDMI VGA AB2450'),
+            ('DOCK PARA NOTEBOOK AB2450', 'NOTEBOOK MODELO AB2450'),
+            ('FONTE ENTRADA 100-240V SAIDA 19V', 'FONTE ENTRADA 100-240V SAIDA 12V'),
+            ('FONTE 19,5V', 'FONTE 12V'),
+            ('TABLET AB2450 PRO', 'TABLET MODELO AB2451 PLUS'),
+            ('TABLET AB2450 PRO', 'TABLET MODELO AB2451'),
+            ('PC 16GB RAM PARA JOGOS SSD 512GB', 'PC 16GB RAM PARA JOGOS SSD 256GB'),
+            ('CABO OPTICO 06FO', 'CABO OPTICO 24FO'),
+            ('CONECTOR AB2450 CX/5', 'CONECTOR AB2450 CX/10'),
+            ('CONECTOR AB2450 CX COM 10 UN', 'CONECTOR AB2450 CX COM 50 UN'),
+        ]
+        for fiscal, ordered in cases:
+            with self.subTest(fiscal=fiscal):
+                for barcode in ('', GTIN):
+                    for qty in (7, 10, 15):
+                        unit = 'CX' if 'CX' in fiscal else 'UN'
+                        self.item.update(name=fiscal, gtin=barcode, qty=Decimal(qty), unit=unit, code='AB2450')
+                        self.row.update(name=ordered, gtin=barcode, unit=unit,
+                                        reference='' if fiscal.startswith('DOCK') else 'AB2450')
+                        self.assertFalse(self.evaluate()[1])
+                        self.assertNotRegex(self.summary(), 'Ajustar quantidade|Deixar em aberto|Quantidades conferem')
+                        if unit == 'CX':
+                            self.assertIn('embalagem', self.summary())
+
+    def test_grafias_equivalentes_confirmam(self):
+        for fiscal, ordered in (
+                ('FONTE 19,5V', 'FONTE 19.5V'),
+                ('FONTE ENTRADA 100–240V SAÍDA 19V', 'FONTE ENTRADA 110-220V SAIDA 19V'),
+                ('TABLET AB2450PRO', 'TABLET MODELO AB2450-PRO'),
+                ('CABO OPTICO 06F', 'CABO OPTICO 6 FIBRAS'),
+                ('NOTEBOOK 8GB RAM DDR4 512GB SSD', 'NOTEBOOK SSD 512GB 8GB RAM DDR4')):
+            with self.subTest(fiscal=fiscal):
+                self.item.update(code='AB2450', name=fiscal, gtin='', qty=Decimal(10))
+                self.row.update(reference='AB2450', name=ordered, gtin='')
+                self.assertIn('Quantidades conferem', self.summary())
+
+    def test_caixa_nao_identifica_produto(self):
+        self.item.update(name='PAPEL A4 CX/10', code='FF1234', gtin='', unit='CX')
+        self.row.update(name='CARTUCHO PRETO - CX/10', reference='XY3232', gtin='', unit='CX')
+        for qty in (10, 15):
+            self.item['qty'] = Decimal(qty)
+            self.assertFalse(self.evaluate()[1])
+            self.assertNotIn('Quantidades conferem', self.summary())
+        self.item.update(name='CONECTOR AB2450 CX/10', code='AB2450', qty=Decimal(10))
+        self.row.update(name='CONECTOR AB2450 CX/10', reference='AB2450')
+        self.assertIn('Quantidades conferem', self.summary())
+        self.item.update(name='CONECTOR AB2450 CX/5', qty=Decimal(4))
+        self.invoice['items'].append(dict(self.item, line='2', qty=Decimal(6), name=self.row['name']))
+        self.assertNotRegex(self.summary(), 'Ajustar quantidade|Deixar em aberto|Quantidades conferem')
+
     def test_conflitos_da_segunda_auditoria_bloqueiam_saldo(self):
         cases = (
             ('FT1234', 'FT1234', 'FONTE PARA NOTEBOOK 19V', 'FONTE PARA NOTEBOOK 12V', '', 'tensão'),
@@ -920,6 +983,43 @@ class EstabelecimentoTests(unittest.TestCase):
         self.assertIn('SKU 000009', rendered)
         self.assertEqual(rendered.count('180 MT'), 1)
         self.assertFalse(evaluate(self.invoice, self.source)[1])
+
+    def test_embalagem_nao_vincula_estabelecimento_relacionado(self):
+        item = self.invoice['items'][0]
+        item.update(name='PAPEL A4 CX/10', code='FF1234', gtin='', unit='CX')
+        self.order['items'][0].update(name='CARTUCHO PRETO - CX/10', reference='XY3232', unit='CX')
+        for qty in (10, 15):
+            item['qty'] = Decimal(qty)
+            self.assertNotRegex(self.display(), 'Referência em comum|Quantidades conferem|Ajustar quantidade')
+
+    def test_pendencias_exatas_preservadas_com_outro_estabelecimento(self):
+        self.order['items'][0].update(name='Cabo 6F', gtin=GTIN, unit='MT')
+        self.source['supplier_cnpj'] = self.invoice['cnpj']
+        self.source['orders'] = [dict(self.order, id=number, supplier_cnpj=self.invoice['cnpj'])
+                                 for number in ('41', '42')]
+        self.assertIn('41, 42', self.display())
+        self.order.update(items=[], items_error='Falha')
+        self.assertIn('41, 42', self.display())
+
+    def test_f7_incompleto_preserva_linha_pendente(self):
+        self.order['items'][0].update(name='Cabo 6F', gtin=GTIN, unit='MT')
+        self.invoice['items'].append(dict(self.invoice['items'][0], line='2', name='IMPRESSORA XY9021',
+                                          gtin=OTHER_GTIN, qty=Decimal(3), unit='UN'))
+        self.source['related_orders'].append(dict(self.order, id='200', items=[], items_error='Falha'))
+        self.assertIn('3 UN · IMPRESSORA XY9021', self.display())
+        self.assertIn('Pedido 200', self.display())
+        self.assertNotIn('Item não localizado', self.display())
+
+    def test_agrupa_evidencias_mistas_e_preserva_variantes(self):
+        item = self.invoice['items'][0]
+        item.update(code='AB2450', name='CABO OPTICO AB2450 6F', qty=Decimal(4))
+        self.order['items'][0].update(name=item['name'], reference='AB2450', gtin=GTIN, qty='10', unit='MT')
+        self.invoice['items'].append(dict(item, line='2', qty=Decimal(6), gtin='SEM GTIN'))
+        self.assertNotIn('Quantidades ·', self.display())
+        for line, fibers in zip(self.invoice['items'], (24, 48)):
+            line.update(gtin=GTIN, name=f'CABO OPTICO AB2450 {fibers}F')
+        self.assertIn('24F', self.display())
+        self.assertIn('48F', self.display())
 
     def test_outro_estabelecimento_mesmo_sku_em_linhas_incompativeis(self):
         row = self.order['items'][0]

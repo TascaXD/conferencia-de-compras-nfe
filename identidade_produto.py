@@ -10,11 +10,19 @@ MODEL_TOKEN = r'[A-Z0-9]+(?:[._/-]+[A-Z0-9]+)*'
 SPECIFICATION_TOKEN = re.compile(r'[0-9]+(?:[.,][0-9]+)?(?:V(?:AC|DC)?|W|A|MA|MAH|MM|CM|GB|TB|HZ|KHZ|MHZ|GHZ)')
 
 
+PACK_TOKEN = re.compile(r'(?:CX|CAIXA|PCT|PACOTE|KIT|UN|UND)/\d+(?:UN|UND|PCS?)?')
+PACK_FACTOR = re.compile(r'\b(?:CX|CAIXA|PCT|PACOTE)\s*(?:/|COM\s+|C/)\s*([1-9]\d*)\b', re.I)
+
+
+def pack_sizes(name):
+    return {int(size) for size in PACK_FACTOR.findall(name)}
+
+
 def model_tokens(text):
     return {token for token in re.findall(MODEL_TOKEN, text.upper())
             if len(token) >= 5 and any(char.isalpha() for char in token)
             and sum(char.isdigit() for char in token) >= 2
-            and not SPECIFICATION_TOKEN.fullmatch(token)
+            and not PACK_TOKEN.fullmatch(token) and not SPECIFICATION_TOKEN.fullmatch(token)
             and not re.fullmatch(r'(?:USB|DDR|HDMI|PCI|IP|CAT|SATA)[0-9.]+', token)}
 
 
@@ -75,12 +83,15 @@ def variant_base(model):
 
 
 def explicit_model_difference(fiscal, ordered):
-    if fiscal == ordered:
+    def canonical(model):
+        return re.sub(rf'(?<=\d)[-._/]?({VARIANT_SUFFIX})$', r'-\1', model)
+
+    if canonical(fiscal) == canonical(ordered):
         return False
     if variant_base(fiscal) == variant_base(ordered):
         return True
     # Detecta mudança de numeração na mesma família sem equiparar cProd ao modelo.
-    return re.sub(r'\d+', '#', fiscal) == re.sub(r'\d+', '#', ordered)
+    return re.sub(r'\d+', '#', variant_base(fiscal)) == re.sub(r'\d+', '#', variant_base(ordered))
 
 
 def model_differences(item, row):
@@ -120,8 +131,8 @@ def capacities(name):
         after = matches[index + 1].start() if index + 1 < len(matches) else len(name)
         prefix = re.search(rf'\b({markers})\s*:?\s*$', name[before:match.start()])
         suffix = re.match(rf'\s*(?:DE\s+)?({markers})\b', name[match.end():after])
-        marker = prefix or suffix
-        if suffix and not prefix:
+        marker = suffix if prefix and prefix[1].startswith("DDR") and suffix else prefix or suffix
+        if suffix and marker is suffix:
             before = match.end() + suffix.end()
         else:
             before = match.end()
@@ -131,6 +142,41 @@ def capacities(name):
     return totals
 
 
+def voltage_roles(name):
+    parts = re.split(r'\b(ENTRADA|SA[IÍ]DA|INPUT|OUTPUT)\b', name.upper())
+    roles = {}
+    for label, section in zip(parts[1::2], parts[2::2]):
+        values = voltage_ranges(section)
+        if values:
+            role = 'in' if label in ('ENTRADA', 'INPUT') else 'out'
+            roles.setdefault(role, []).extend(values)
+    return roles or {'unknown': voltage_ranges(name.upper())}
+
+
+def voltages_match(first, second):
+    if not any(first.values()) or not any(second.values()):
+        return True
+    common = first.keys() & second.keys()
+    if not common:
+        if len(first) != 1 or len(second) != 1 or 'unknown' not in first.keys() | second.keys():
+            return False
+        pairs = [(next(iter(first.values())), next(iter(second.values())))]
+    else:
+        pairs = [(first[role], second[role]) for role in common]
+    for a, b in pairs:
+        if len(a) > 1 or len(b) > 1:
+            if set(a) != set(b):
+                return False
+        elif a[0][0] > b[0][1] or b[0][0] > a[0][1]:
+            return False
+    return True
+
+
+def fiber_counts(name):
+    suffix = r'F(?:IBRAS?|O)?' if re.search(r'\b(?:CABO|OPTIC\w*|ÓPTIC\w*)\b', name) else r'F(?:IBRAS?)?'
+    return {int(count) for count in re.findall(rf'\b(\d+)\s*{suffix}\b', name)}
+
+
 def specification_conflicts(fiscal, ordered):
     # Usa a especificação que acompanha o produto, quando presente. Caso contrário,
     # lê a descrição completa, pois o ERP pode posicionar os dados depois de PARA.
@@ -138,18 +184,19 @@ def specification_conflicts(fiscal, ordered):
         return extract(without_compatibility(name)) or extract(name.upper())
 
     differences = []
+    voltages = [voltage_roles(without_compatibility(name) if voltage_ranges(without_compatibility(name))
+                               else name) for name in (fiscal, ordered)]
+    if not voltages_match(*voltages):
+        differences.append('tensão')
     for label, extract, compatible in (
-            ('tensão', voltage_ranges, lambda a, b: any(
-                low <= other_high and other_low <= high for low, high in a for other_low, other_high in b)),
-            ('número de fibras', lambda name: set(re.findall(r'\b(\d+)\s*F(?:IBRAS?)?\b', name)),
-             lambda a, b: not a.isdisjoint(b)),
+            ('número de fibras', fiber_counts, lambda a, b: a == b),
             ('potência', lambda name: {Decimal(value.replace(',', '.')) * (1000 if unit == 'KW' else 1)
                                       for value, unit in re.findall(r'(\d+(?:[.,]\d+)?)\s*(KW|W)\b', name)},
              lambda a, b: a == b)):
         first, second = (spec_for(name, extract) for name in (fiscal, ordered))
         if first and second and not compatible(first, second):
             differences.append(label)
-    first, second = (spec_for(name, capacities) for name in (fiscal, ordered))
+    first, second = (capacities(name.upper()) for name in (fiscal, ordered))
     if first and second:
         known = first.keys() & second.keys() - {''}
         comparable = {role for role in known if first[role] != second[role]}
@@ -164,9 +211,14 @@ def product_conflicts(item, row, same_barcode=False, validated_model='', supplie
     fiscal_type, order_type = (PRODUCT_TYPE.search(name) for name in (fiscal, ordered))
     if fiscal_type and order_type and fiscal_type[1] != order_type[1]:
         types = {fiscal_type[1], order_type[1]}
-        synonyms = ({'FONTE', 'ADAPTADOR'}, {'CABO', 'ADAPTADOR'}, {'FONTE', 'CARREGADOR'})
+        synonyms = ({'FONTE', 'ADAPTADOR'}, {'FONTE', 'CARREGADOR'})
         if types & ACCESSORIES and types not in synonyms:
             return ['produto e acessório de tipos diferentes']
+    for record, other in ((item, row), (row, item)):
+        targets = model_tokens(record['name']) - own_model_tokens(record['name'])
+        other_models = own_model_tokens(other['name'])
+        if targets & other_models and not own_model_tokens(record['name']) & other_models:
+            return ['modelo citado por compatibilidade']
     if not (same_barcode or supplier_code or validated_model):
         fiscal_models, ordered_models = own_model_tokens(item['name']), own_model_tokens(row['name'])
         fiscal_targets = model_tokens(item['name']) - model_tokens(fiscal)
@@ -175,6 +227,10 @@ def product_conflicts(item, row, same_barcode=False, validated_model='', supplie
         if not fiscal_models & ordered_models and reference and reference in (fiscal_targets | order_targets):
             return ['modelo citado por compatibilidade']
     differences = specification_conflicts(item['name'], row['name'])
+    if (item.get('unit') or '').upper().strip() == (row.get('unit') or '').upper().strip() in ('CX', 'PCT'):
+        fiscal_sizes, order_sizes = (pack_sizes(record['name']) for record in (item, row))
+        if (fiscal_sizes or order_sizes) and (fiscal_sizes != order_sizes or len(fiscal_sizes) != 1):
+            differences.append('embalagem')
     for fiscal_model, ordered_model, _ in model_differences(item, row):
         if not (validated_model and ordered_model == validated_model
                 and fiscal_model == item['code'].strip().upper()):

@@ -14,7 +14,7 @@ from importar_pedidos import (cnpj, confirmed_description_reference, gtin,
                              import_orders, supplier_relationship)
 
 
-from identidade_produto import (declared_product_models, invoice_models, model_differences,
+from identidade_produto import (PACK_TOKEN, pack_sizes, declared_product_models, invoice_models, model_differences,
                                  model_tokens, model_warnings, own_model_tokens, product_conflicts,
                                  suffix_difference, without_compatibility)
 
@@ -83,7 +83,7 @@ def units_in_order(item, order_unit):
         return item['qty']
     if invoice_unit == 'CX' and order_unit == 'UN':
         pack = re.search(r'\bCX\s*/\s*([1-9][0-9]*)\s*$', item['name'], re.I)
-        if pack:
+        if pack and len(pack_sizes(item['name'])) == 1:
             return item['qty'] * int(pack[1])
     return None
 
@@ -235,6 +235,8 @@ def evaluate_with_differences(invoice, source, choices=None):
                               re.search(rf'\s+-\s*{re.escape(model)}\s*$', row['name'], re.I))}
         reference = order_references.get(confirmed_description_reference(
             {**item, 'name': without_compatibility(item['name'])}), set())
+        if PACK_TOKEN.fullmatch(item['code'].strip().upper()):
+            reference = set()
         exact_model_skus = set()
         if not code:
             invoice_code = item['code'].strip().upper()
@@ -589,7 +591,8 @@ def related_products(order_item, invoice_items):
         same_barcode = bool(order_gtin and order_gtin == invoice_gtin)
         different_gtins = order_gtin and invoice_gtin and order_gtin != invoice_gtin
         supplier_code = item['code'].strip().upper()
-        shared_reference = matches_product_reference(reference, item)
+        raw_reference = str(order_item.get('reference') or '').strip().upper()
+        shared_reference = not PACK_TOKEN.fullmatch(raw_reference) and matches_product_reference(reference, item)
         same_model = not invoice_gtin and (supplier_code in (models | description_models) or
                                           models & own_model_tokens(item['name']))
         if same_barcode or ((same_model or shared_reference) and not different_gtins):
@@ -621,14 +624,30 @@ def related_products(order_item, invoice_items):
 
 
 def group_related_invoice_lines(matches):
+    # Agrupa apenas dentro de uma mesma linha de pedido já identificada.
+    matches = list(matches)
+    confirmed = [item for status, item in matches if not status.startswith(('Verificar SKU', 'Produto divergente'))]
+    uncertain = set()
+    for index, first in enumerate(confirmed):
+        for second in confirmed[index + 1:]:
+            if unit_key(first['unit']) != unit_key(second['unit']):
+                continue
+            a, b = gtin(first['gtin']), gtin(second['gtin'])
+            if (a and b and a != b) or product_conflicts(first, second, bool(a and a == b)):
+                uncertain.update((first['line'], second['line']))
     groups = {}
     for status, item in matches:
-        identity = gtin(item['gtin']) or text_key(item['name'])
-        key = status, identity, unit_key(item['unit'])
+        if item['line'] in uncertain:
+            status = 'Verificar SKU · linhas da NF-e divergentes'
+        pending = status.startswith(('Verificar SKU', 'Produto divergente'))
+        key = (item['line'] if pending else None, unit_key(item['unit']))
         if key not in groups:
             groups[key] = (status, dict(item, lines=[]))
         else:
-            groups[key][1]['qty'] += item['qty']
+            previous, combined = groups[key]
+            combined['qty'] += item['qty']
+            if previous != status:
+                groups[key] = ('código de barras e referência', combined)
         groups[key][1]['lines'].append(item['line'])
     return groups.values()
 
@@ -720,7 +739,8 @@ def related_order_blocks(invoice, source, assigned_lines=()):
                 blocks.append(('body', f'{status} · SKU {row["sku"]} · Ref. {row.get("reference") or "ausente"}'
                                        f' · {row["name"]}'))
             elif status.startswith('Verificar SKU'):
-                blocks.append(('action', f'{status} · candidato SKU {row["sku"]} · {row["name"]}.'))
+                blocks.append(('action', f'{status} · candidato SKU {row["sku"]} · {row["name"]}. '
+                               f'NF-e {short_quantity(item["qty"])} {item["unit"]} · {item["name"]}.'))
             else:
                 blocks.append(('body', f'SKU {row["sku"]} · {item["name"]} · {status}.'))
             blocks.extend(model_warnings(item, row))
@@ -737,7 +757,7 @@ def related_order_blocks(invoice, source, assigned_lines=()):
         blocks.append(('heading', 'Pedidos com itens sem conferência'))
         for order in unreadable_orders:
             blocks.append(('action', f'Pedido {order["id"]} · itens sem conferência no F7. {order["items_error"]}'))
-        shown_lines.update(unresolved)
+
     all_located = bool(invoice_items) and not incompatible_lines and all(
         sum(map(len, orders_by_line[item['line']].values())) == 1 for item in invoice_items)
     return blocks, shown_lines, all_located
@@ -752,8 +772,10 @@ def summary_report(invoice, source):
         if all_located and any(order.get('priority_unreadable') for order in
                                (*source['orders'], *source.get('related_orders', []))):
             return [title] + related
+        pending = [('action', pending_action(item, '', 'Conferência pendente'))
+                   for item in invoice['items'] if item['line'] not in shown_lines]
         return [title, ('heading', 'Conferência incompleta')] + [
-            ('body', detail) for detail in (source.get('catalog_notes') or notes)] + related
+            ('body', detail) for detail in (source.get('catalog_notes') or notes)] + pending + related
     if not source['orders'] and not related:
         return [title, ('heading', 'Nenhum pedido encontrado')]
     if not source['orders']:
@@ -808,10 +830,13 @@ def summary_report(invoice, source):
         elif not units_complete and not pending:
             blocks.append(('action', 'Verificar unidade dos produtos sem unidade informada no pedido.'))
 
-    unmatched = [row for row in unmatched if row[0]['line'] not in shown_lines]
+    unmatched = [row for row in unmatched if row[0]['line'] not in shown_lines or row[1] or row[3]]
+    incomplete = any(order.get('items_error') for order in source.get('related_orders', ()))
     if unmatched:
         blocks.append(('heading', 'Itens da NF-e sem pedido confirmado'))
         for item, sku, status, selection in unmatched:
+            if incomplete and status == 'Item não localizado nos pedidos consultados':
+                status = 'Conferência pendente no F7'
             blocks.append(('action', pending_action(item, sku, status)))
             blocks.extend(candidate_blocks(selection, source['orders'], item))
     return blocks + related
@@ -834,7 +859,8 @@ def reader_request(pid, invoice):
     data = {key: invoice.get(key, '') for key in ('key', 'supplier', 'cnpj', 'recipient', 'total')}
     request = dict(pid=pid, invoice=data)
     if invoice['items'] and all(gtin(item['gtin']) for item in invoice['items']):
-        data['products'] = [{key: item[key] for key in ('gtin', 'code', 'name')} for item in invoice['items']]
+        data['products'] = [{key: item[key] for key in ('gtin', 'code', 'name', 'unit') if key in item}
+                            for item in invoice['items']]
         if len(json.dumps(request, ensure_ascii=True)) > limite_solicitacao:
             del data['products']
     return request

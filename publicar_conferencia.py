@@ -1,6 +1,7 @@
 """Publica uma versão verificada para o atalho da sessão remota."""
 import argparse
 import json
+import zlib
 import os
 from pathlib import Path
 import re
@@ -96,7 +97,7 @@ def publicar(destino):
         pacote.parent.mkdir(exist_ok=True)
         try:
             validar_pacote(pacote, pasta)
-        except (OSError, ValueError, BadZipFile, KeyError):
+        except (OSError, ValueError, BadZipFile, zlib.error, KeyError):
             gerado = make_archive(str(temporaria / versao), 'zip', root_dir=pasta)
             validar_pacote(gerado, pasta)
             os.replace(gerado, pacote)

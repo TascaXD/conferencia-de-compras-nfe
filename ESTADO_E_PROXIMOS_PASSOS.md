@@ -124,3 +124,9 @@ A raiz do repositório é a pasta do app. Registre um commit após validar cada 
 - identidade_produto.py é compartilhado pelo motor de conferência e pela parada antecipada do leitor. Modelos de aplicação, variantes, numeração e especificações conflitantes pedem revisão. RAM e armazenamento são comparados pelos rótulos quando presentes. A associação de fornecedor validada para a fonte FT0012GT permanece com aviso.
 - O leitor protegido desta versão exige **v19**. Use Instalar Leitor.ps1 no host do Vendas elevado. A atualização do app portátil e a instalação do leitor protegido são etapas distintas.
 - A publicação verifica os arquivos SHA-256 do ZIP antes de trocar a versão ativa. A estrutura do manifesto de tamanhos continua legível pelos lançadores antigos. Para validar SHA-256 também na instalação e no cache, use o atualizador novo. Versões anteriores com manifesto continuam disponíveis para retorno. A exceção sem manifesto se restringe à cópia inicial anterior à interface atual.
+
+### Auditorias da versão d00201a
+
+- Leitor protegido v20. A busca recebe a unidade do XML quando há dados para parada antecipada. O leitor compartilha as regras de tensão de entrada e saída, fibras, modelo, capacidade e embalagem.
+- CX/10 indica embalagem. Conflitos de fator exigem revisão. Pedidos relacionados preservam os candidatos de CNPJ exato e as linhas pendentes do XML mesmo com falha no F7.
+- A recuperação do cache e a republicação tratam falhas internas de descompressão. A validação SHA-256 na sessão remota depende do atualizador efetivamente usado naquela sessão.
