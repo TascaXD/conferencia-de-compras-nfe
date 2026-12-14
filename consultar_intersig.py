@@ -640,7 +640,8 @@ def branch_priority(branch, destination):
 
 
 def priority_orders_cover_invoice(products, orders, destination):
-    from importar_pedidos import confirmed_description_reference, conflicting_attributes, gtin
+    from identidade_produto import product_conflicts
+    from importar_pedidos import confirmed_description_reference, gtin
 
     if not isinstance(products, list) or not products:
         return False
@@ -658,7 +659,7 @@ def priority_orders_cover_invoice(products, orders, destination):
             return False
         row = rows[barcodes.index(barcode)]
         if (row['sku'] not in preferred_skus or sku_counts[row['sku']] != 1 or
-                conflicting_attributes(product['name'], row['name'])):
+                product_conflicts(product, row, same_barcode=True)):
             return False
         reference = confirmed_description_reference(product)
         for other in rows:

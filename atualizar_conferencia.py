@@ -1,4 +1,5 @@
 """Baixa uma versão publicada e abre o conferidor a partir do disco local."""
+from hashlib import file_digest
 import json
 import os
 from pathlib import Path
@@ -12,6 +13,8 @@ from zipfile import BadZipFile, ZipFile
 ORIGEM = Path(r'\\tsclient\C\Users\Master\Documents\Codex\ConferenciaCompras-Atualizacoes')
 COPIA_INICIAL = Path(__file__).resolve().parent
 MANIFESTO = 'manifesto_versao.json'
+HASHES = 'hashes_versao.json'
+ARQUIVOS_NOVOS = {'interface_compras.py', 'syma-logo.webp', 'identidade_produto.py'}
 ARQUIVOS_MINIMOS = (
     'python/python.exe', 'python/pythonw.exe', 'python/python314._pth', 'python/python314.dll',
     'conferencia.py', 'consultar_intersig.py', 'importar_pedidos.py', 'origem_intersig.py',
@@ -26,22 +29,69 @@ def versao_em(pasta):
     return versao
 
 
-def versao_completa(pasta):
+def mapa_sha256(pasta):
+    arquivos = {}
+    for caminho in pasta.rglob('*'):
+        if caminho.is_file() and caminho not in (pasta / MANIFESTO, pasta / HASHES):
+            with caminho.open('rb') as arquivo:
+                arquivos[caminho.relative_to(pasta).as_posix()] = file_digest(arquivo, 'sha256').hexdigest()
+    return arquivos
+
+
+def nomes_validos(arquivos):
+    return all(nome and all(parte not in ('', '.', '..') for parte in nome.split('/'))
+               and '\\' not in nome and ':' not in nome for nome in arquivos)
+
+
+def versao_completa(pasta, *, inicial_legada=False):
     if not all((pasta / caminho).is_file() for caminho in ARQUIVOS_MINIMOS):
         return False
     try:
-        manifesto = json.loads((pasta / MANIFESTO).read_text(encoding='utf-8'))
+        sizes = json.loads((pasta / MANIFESTO).read_text(encoding='utf-8'))
     except FileNotFoundError:
-        return True  # Cópias instaladas antes do manifesto.
+        # Só a instalação inicial anterior à interface nova dispensa manifesto.
+        try:
+            return inicial_legada and 'interface_compras' not in (
+                pasta / 'conferencia.py').read_text(encoding='utf-8')
+        except (OSError, ValueError):
+            return False
     except (OSError, ValueError):
         return False
-    if not isinstance(manifesto, dict) or not set(ARQUIVOS_MINIMOS) <= manifesto.keys():
+    if not isinstance(sizes, dict) or not nomes_validos(sizes) or not set(ARQUIVOS_MINIMOS) <= sizes.keys():
         return False
     try:
-        return all((pasta / nome).is_file() and (pasta / nome).stat().st_size == tamanho
-                   for nome, tamanho in manifesto.items())
-    except OSError:
+        if not all(type(size) is int and (pasta / nome).is_file()
+                   and (pasta / nome).stat().st_size == size for nome, size in sizes.items()):
+            return False
+        modern = 'identidade_produto.py' in sizes or (pasta / 'identidade_produto.py').exists()
+        if not modern and HASHES not in sizes:
+            return True  # Manifesto histórico, validado por tamanho.
+        hashes = json.loads((pasta / HASHES).read_text(encoding='utf-8'))
+        if (not isinstance(hashes, dict) or not ARQUIVOS_NOVOS <= hashes.keys()
+                or sizes.keys() - {HASHES} != hashes.keys()):
+            return False
+        for nome, esperado in hashes.items():
+            with (pasta / nome).open('rb') as arquivo:
+                if file_digest(arquivo, 'sha256').hexdigest() != esperado:
+                    return False
+        return True
+    except (OSError, ValueError):
         return False
+
+
+def validar_pacote(caminho, pasta):
+    with ZipFile(caminho) as pacote:
+        for nome in (MANIFESTO, HASHES):
+            if pacote.read(nome) != (pasta / nome).read_bytes():
+                raise ValueError(f'O arquivo {nome} no ZIP difere da versão preparada.')
+        hashes = json.loads((pasta / HASHES).read_bytes())
+        nomes = [info.filename for info in pacote.infolist() if not info.is_dir()]
+        if sorted(nomes) != sorted([*hashes, MANIFESTO, HASHES]):
+            raise ValueError('O ZIP contém arquivos ausentes, extras ou repetidos.')
+        for nome, esperado in hashes.items():
+            with pacote.open(nome) as arquivo:
+                if file_digest(arquivo, 'sha256').hexdigest() != esperado:
+                    raise ValueError(f'Conteúdo inválido no ZIP: {nome}.')
 
 
 def substituir_copia(app, destino, temporaria):
@@ -95,7 +145,7 @@ def escolher_versao(origem, cache, copia_inicial):
         anterior = copia_inicial
     if versao_completa(anterior):
         return anterior, motivo
-    if versao_completa(copia_inicial):
+    if versao_completa(copia_inicial, inicial_legada=True):
         return copia_inicial, motivo
     raise ValueError(f'Nenhuma cópia local pôde ser aberta. {motivo}')
 

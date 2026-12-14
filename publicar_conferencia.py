@@ -7,9 +7,9 @@ import re
 from shutil import copyfile, make_archive
 from subprocess import check_output, run
 from tempfile import TemporaryDirectory
-from zipfile import ZipFile
+from zipfile import BadZipFile, ZipFile
 
-from atualizar_conferencia import MANIFESTO, versao_completa
+from atualizar_conferencia import HASHES, MANIFESTO, mapa_sha256, validar_pacote, versao_completa
 
 
 PROJETO = Path(__file__).resolve().parent
@@ -17,7 +17,7 @@ PUBLICACAO = PROJETO.parent / 'ConferenciaCompras-Atualizacoes'
 BASE_PORTATIL = PROJETO.parent / 'Conferencia-de-Compras-cf42484.zip'
 INSTALACAO_REMOTA = ('Atualizar e Abrir.cmd', 'atualizar_conferencia.py')
 CODIGO = (
-    'interface_compras.py', 'syma-logo.webp',
+    'interface_compras.py', 'syma-logo.webp', 'identidade_produto.py',
     'autorizacao_leitor.py', 'canal_leitor.py', 'conferencia.py', 'consultar_intersig.py',
     'importar_pedidos.py', 'Instalar Leitor.ps1', 'leitor_autorizado.py', 'origem_intersig.py', 'preparar_leitor.py',
     'sessao_intersig.py', 'verificar_conferencia.py', 'bibliotecas', *INSTALACAO_REMOTA,
@@ -67,9 +67,10 @@ def montar_versao(pasta, commit):
         instalador.write_text(original.replace(procurar, portatil), encoding='utf-8-sig')
         run([str(app / 'python' / 'python.exe'), '-B', '-X', 'utf8', 'verificar_conferencia.py'],
             cwd=app, check=True)
-        manifesto = {arquivo.relative_to(app).as_posix(): arquivo.stat().st_size
-                     for arquivo in app.rglob('*') if arquivo.is_file()}
-        (app / MANIFESTO).write_text(json.dumps(manifesto, sort_keys=True), encoding='utf-8')
+        hashes = mapa_sha256(app)
+        (app / HASHES).write_text(json.dumps(hashes, sort_keys=True), encoding='utf-8')
+        sizes = {nome: (app / nome).stat().st_size for nome in (*hashes, HASHES)}
+        (app / MANIFESTO).write_text(json.dumps(sizes, sort_keys=True), encoding='utf-8')
         app.rename(pasta)
 
 
@@ -93,8 +94,11 @@ def publicar(destino):
         temporaria = Path(temp)
         pacote = destino / 'pacotes' / f'{versao}.zip'
         pacote.parent.mkdir(exist_ok=True)
-        if not pacote.exists():
+        try:
+            validar_pacote(pacote, pasta)
+        except (OSError, ValueError, BadZipFile, KeyError):
             gerado = make_archive(str(temporaria / versao), 'zip', root_dir=pasta)
+            validar_pacote(gerado, pasta)
             os.replace(gerado, pacote)
         for nome in INSTALACAO_REMOTA:
             arquivo = temporaria / nome

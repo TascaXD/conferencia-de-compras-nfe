@@ -7,11 +7,13 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
-from zipfile import ZipFile
+from zipfile import BadZipFile, ZipFile
 
 from PIL import Image, ImageDraw
 
-from atualizar_conferencia import ARQUIVOS_MINIMOS, MANIFESTO, escolher_versao, instalar_versao, versao_em
+from atualizar_conferencia import (ARQUIVOS_MINIMOS, ARQUIVOS_NOVOS, HASHES, MANIFESTO,
+                                    escolher_versao, instalar_versao, mapa_sha256, validar_pacote,
+                                    versao_completa, versao_em)
 from autorizacao_leitor import consulta_autorizada
 from conferencia import evaluate, failure_report, read_invoice, reader_request, report, summary_report
 from consultar_intersig import (ConsultaIncompleta, confirm_separation_header, recover_barcode, recover_numeric_cell,
@@ -75,6 +77,25 @@ class PrioridadeDePedidosTests(unittest.TestCase):
                     self.assertEqual([call.args[1] for call in f3.call_args_list], expected)
                     marked = [order['id'] for order in captured if order.get('priority_unreadable')]
                     self.assertEqual(marked, ['12'] if codes[1] is None and len(expected) == 2 else [])
+
+    def test_busca_continua_quando_gtin_igual_tem_conflito(self):
+        import consultar_intersig as reader
+
+        entries = [(0, '11', 'FILIAL SC', None), (1, '12', 'MATRIZ', None)]
+        for name, conflict in (
+                ('TABLET AB2450-PRO', 'TABLET AB2450'),
+                ('SMARTPHONE AB2450 256GB', 'SMARTPHONE AB2450 128GB'),
+                ('IMPRESSORA AB2450', 'TONER COMPATÍVEL COM AB2450')):
+            with self.subTest(name=name):
+                product = dict(gtin=GTIN, code='AB2450', name=name)
+                invoice = dict(cnpj='12345678000111', recipient='04912543000306', products=[product])
+                rows = [[dict(product, sku='000001', name=conflict)], [dict(product, sku='000002')]]
+                with (patch.object(reader, 'control_text', return_value='FORNECEDOR'),
+                      patch.object(reader.u, 'IsWindowEnabled', return_value=True),
+                      patch.object(reader, 'supplier_in_matricial', side_effect=['12345678000222', invoice['cnpj']]),
+                      patch.object(reader, 'view_order_items', side_effect=rows)):
+                    captured = read_invoice_orders(invoice, entries, 1, 2, 3, 'FORNECEDOR')
+                self.assertEqual([order['id'] for order in captured], ['11', '12'])
 
     def test_xml_longo_ultrapassa_otimizacao_sem_estourar_canal_do_leitor(self):
         product = dict(gtin=GTIN, code='1234', name='Componente ' + 'X' * 100)
@@ -148,6 +169,36 @@ class PrioridadeDePedidosTests(unittest.TestCase):
 
 
 class AtualizacaoRemotaTests(unittest.TestCase):
+    def test_integridade_da_versao_e_do_zip(self):
+        with TemporaryDirectory() as temp:
+            raiz = Path(temp)
+            app = raiz / 'app'
+            nomes = (*ARQUIVOS_MINIMOS, *ARQUIVOS_NOVOS)
+            for nome in nomes:
+                arquivo = app / nome
+                arquivo.parent.mkdir(parents=True, exist_ok=True)
+                arquivo.write_text('teste')
+            self.assertFalse(versao_completa(app))
+            (app / HASHES).write_text(json.dumps(mapa_sha256(app)))
+            (app / MANIFESTO).write_text(json.dumps(
+                {nome: (app / nome).stat().st_size for nome in (*nomes, HASHES)}))
+            self.assertTrue(versao_completa(app))
+            zip_path = raiz / 'versao.zip'
+            with ZipFile(zip_path, 'w') as pacote:
+                for nome in (*nomes, HASHES, MANIFESTO):
+                    pacote.write(app / nome, nome)
+            validar_pacote(zip_path, app)
+            (app / 'interface_compras.py').write_text('falha')
+            self.assertFalse(versao_completa(app))
+            with ZipFile(zip_path, 'w') as pacote:
+                for nome in (*nomes, HASHES, MANIFESTO):
+                    pacote.write(app / nome, nome)
+            with self.assertRaisesRegex(ValueError, 'interface_compras'):
+                validar_pacote(zip_path, app)
+            zip_path.write_bytes(b'truncado')
+            with self.assertRaises(BadZipFile):
+                validar_pacote(zip_path, app)
+
     def test_atualiza_copia_local_e_preserva_anterior_se_pacote_falhar(self):
         versao = 'abcdef012345'
         with TemporaryDirectory() as temp:
@@ -547,6 +598,52 @@ class ConferenciaTests(unittest.TestCase):
         self.item['code'] = 'AB2451-PRO'
         self.assertNotIn('Conferir modelo', self.summary())
 
+    def test_conflitos_da_segunda_auditoria_bloqueiam_saldo(self):
+        cases = (
+            ('FT1234', 'FT1234', 'FONTE PARA NOTEBOOK 19V', 'FONTE PARA NOTEBOOK 12V', '', 'tensão'),
+            ('CB1234', 'CB1234', 'CABO PARA REDE OPTICA 6F', 'CABO PARA REDE OPTICA 24F', '', 'fibras'),
+            ('FT1234', 'FT1234', 'FONTE PARA NOTEBOOK ACER 19V 65W', 'FONTE PARA NOTEBOOK ACER 12V 45W', GTIN, 'tensão'),
+            ('FT1234', 'FT1234', 'FONTE 19V COMPATÍVEL COM NOTEBOOK ACER', 'FONTE 12V COMPATÍVEL COM NOTEBOOK ACER', '', 'tensão'),
+            ('AB2450', 'AB2450', 'TABLET AB2450-PRO', 'TABLET MODELO AB2450-PLUS', '', 'AB2450-PLUS'),
+            ('AB2450', 'AB2450', 'TABLET AB2450 V2', 'TABLET MODELO AB2450 V3', '', 'AB2450-V3'),
+            ('AB2450', 'AB2450', 'TABLET AB2451', 'TABLET MODELO AB2450', '', 'AB2451'),
+            ('TEC00001', '', 'TECLADO P/ NOTEBOOK AB2450', 'NOTEBOOK MODELO AB2450', '', 'Verificar SKU'),
+            ('AB2450', '', 'CARREGADOR PARA NOTEBOOK AB2450', 'NOTEBOOK MODELO AB2450', '', 'Verificar SKU'),
+            ('AB2450', 'AB2450', 'CABO HDMI AB2450', 'MONITOR MODELO AB2450', '', 'Verificar SKU'),
+            ('AB2450', 'AB2450', 'SMARTPHONE AB2450 128GB 4GB RAM', 'SMARTPHONE AB2450 4GB RAM 256GB', '', 'capacidade'),
+            ('AB2450', 'AB2450', 'NOTEBOOK AB2450 8GB RAM 256GB SSD', 'NOTEBOOK AB2450 512GB SSD 8GB RAM', '', 'capacidade'),
+        )
+        for code, reference, name, order_name, barcode, expected in cases:
+            with self.subTest(name=name):
+                for qty in (Decimal(10), Decimal(15)):
+                    self.item.update(code=code, name=name, gtin=barcode, qty=qty)
+                    self.row.update(name=order_name, reference=reference, gtin=barcode)
+                    self.assertFalse(self.evaluate()[1])
+                    rendered = self.summary()
+                    self.assertIn(expected, rendered)
+                    for action in ('Quantidades conferem', 'Ajustar quantidade', 'Deixar em aberto'):
+                        self.assertNotIn(action, rendered)
+
+    def test_especificacoes_iguais_em_ordem_invertida(self):
+        from identidade_produto import product_conflicts
+
+        for first, second in (
+                ('NOTEBOOK AB2450 8GB RAM 256GB SSD', 'NOTEBOOK AB2450 256GB SSD 8GB RAM'),
+                ('FONTE PARA NOTEBOOK 19V 65W', 'FONTE 65W 19V COMPATÍVEL COM NOTEBOOK'),
+                ('FONTE 19V COMPATÍVEL COM NOTEBOOK 12V', 'FONTE 19V COMPATÍVEL COM NOTEBOOK 9V'),
+                ('FONTE MODELO FT1234', 'FONTE MODELO FT1234')):
+            self.item.update(name=first, code='FT1234')
+            self.row.update(name=second, reference='FT1234')
+            self.assertEqual(product_conflicts(self.item, self.row), [])
+            self.assertTrue(self.evaluate()[0][0][2].startswith('Vinculado'))
+
+    def test_alias_validado_pode_aparecer_na_descricao_da_fonte(self):
+        self.invoice['cnpj'] = self.source['supplier_cnpj'] = '09453343000186'
+        self.item.update(code='FT0012GT', gtin='', name='FONTE NOTEBOOK ACER FT0012GT', qty=Decimal(10))
+        self.row.update(sku='006854', gtin='', reference='FT0012', name='FONTE NOTEBOOK ACER -FT0012')
+        self.assertIn('Quantidades conferem', self.summary())
+        self.assertIn('sem GT no pedido', self.summary())
+
     def test_modelo_de_equipamento_nao_identifica_acessorio(self):
         for equipment, accessory in (
                 ('Impressora laser', 'Toner compatível com impressora'),
@@ -823,6 +920,19 @@ class EstabelecimentoTests(unittest.TestCase):
         self.assertIn('SKU 000009', rendered)
         self.assertEqual(rendered.count('180 MT'), 1)
         self.assertFalse(evaluate(self.invoice, self.source)[1])
+
+    def test_outro_estabelecimento_mesmo_sku_em_linhas_incompativeis(self):
+        row = self.order['items'][0]
+        row.update(gtin=GTIN, name='Cabo óptico 6F', qty='100', unit='MT')
+        self.order['items'].append(dict(row, reference='OUTRA', qty='2', unit='CX'))
+        rendered = self.display()
+        self.assertIn('Linhas diferentes', rendered)
+        self.assertIn('Conferir CNPJ', rendered)
+        self.assertEqual(rendered.count('180 MT'), 1)
+        self.assertNotIn('Quantidades ·', rendered)
+        self.order['items'][1].update(reference=row['reference'], qty='80', unit='MT')
+        self.assertNotIn('Linhas diferentes', self.display())
+        self.assertIn('mesmo código de barras', self.display())
 
     def test_outro_estabelecimento_nao_vincula_modelo_de_equipamento_ao_acessorio(self):
         self.invoice['items'][0].update(code='AB2450', gtin='', name='IMPRESSORA LASER AB2450')

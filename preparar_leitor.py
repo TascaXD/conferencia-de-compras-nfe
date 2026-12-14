@@ -8,7 +8,7 @@ import PIL
 PROJETO = Path(__file__).resolve().parent
 PYTHON = Path(sys.base_prefix)
 ARQUIVOS = ('canal_leitor.py', 'leitor_autorizado.py', 'consultar_intersig.py',
-            'sessao_intersig.py', 'importar_pedidos.py')
+            'sessao_intersig.py', 'importar_pedidos.py', 'identidade_produto.py')
 IGNORAR = {'__pycache__', 'site-packages', 'test', 'tests', 'idlelib', 'tkinter', 'ensurepip'}
 
 

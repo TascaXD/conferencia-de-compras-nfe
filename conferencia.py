@@ -10,14 +10,16 @@ from tkinter import filedialog, messagebox
 from typing import NamedTuple
 import unicodedata
 import xml.etree.ElementTree as ET
-from importar_pedidos import (cnpj, confirmed_description_reference, conflicting_attributes, gtin,
+from importar_pedidos import (cnpj, confirmed_description_reference, gtin,
                              import_orders, supplier_relationship)
 
 
+from identidade_produto import (declared_product_models, invoice_models, model_differences,
+                                 model_tokens, model_warnings, own_model_tokens, product_conflicts,
+                                 suffix_difference, without_compatibility)
+
 ROOT = Path(__file__).resolve().parent
 SUPPLIER_PRODUCT_MODELS = {('09453343000186', 'FT0012GT'): 'FT0012'}
-MODEL_TOKEN = r'[A-Z0-9]+(?:[._/-]+[A-Z0-9]+)*'
-SPECIFICATION_TOKEN = re.compile(r'[0-9]+(?:[.,][0-9]+)?(?:V(?:AC|DC)?|W|A|MA|MAH|MM|CM|GB|TB|HZ|KHZ|MHZ|GHZ)')
 ALIASES = {'CTRL': 'CONTROLE', 'C': 'COM', 'S': 'SEM', 'SWTCH': 'SWITCH'}
 VARIANTS = {'PRETO', 'BRANCO', 'VERDE', 'AZUL', 'VERMELHO', 'ROSA',
             'ROXO', 'INDIGO', 'XBOX', 'SWITCH', 'PS5', 'PS4'}
@@ -145,113 +147,6 @@ def group_order_items(items):
 def invalid_invoice_gtin(item):
     raw = str(item.get('gtin') or '').strip()
     return bool(raw and text_key(raw) != 'SEM GTIN' and not gtin(raw))
-
-
-def model_tokens(text):
-    return {token for token in re.findall(MODEL_TOKEN, text.upper())
-            if len(token) >= 5 and any(char.isalpha() for char in token)
-            and sum(char.isdigit() for char in token) >= 2
-            and not SPECIFICATION_TOKEN.fullmatch(token)
-            and not re.fullmatch(r'(?:USB|DDR|HDMI|PCI|IP|CAT|SATA)[0-9.]+', token)}
-
-
-COMPATIBILITY = re.compile(
-    r'\b(?:COMPATIVEL(?:\s+COM)?|COMPATIBLE\s+WITH|PARA|APLICACAO|REPOSICAO|'
-    r'DESTINAD[OA]\s+A|USO\s+EM|FOR)\b')
-PRODUCT_TYPE = re.compile(
-    r'\b(IMPRESSORA|NOTEBOOK|TABLET|CELULAR|SMARTPHONE|MONITOR|ROTEADOR|EQUIPAMENTO|'
-    r'TONER|CARTUCHO|FONTE|BATERIA|PELICULA|CAPA|SUPORTE|PECA|CABO|ADAPTADOR)\b')
-VARIANT_SUFFIX = r'PRO|PLUS|MAX|MINI|LITE|ULTRA|SE|GT|V\d{1,3}|REV\d{1,3}'
-ACCESSORIES = {'TONER', 'CARTUCHO', 'FONTE', 'BATERIA', 'PELICULA', 'CAPA', 'SUPORTE', 'PECA', 'ADAPTADOR'}
-
-
-def without_compatibility(name):
-    name = unicodedata.normalize('NFKD', name.upper()).encode('ascii', 'ignore').decode()
-    return COMPATIBILITY.split(name, maxsplit=1)[0]
-
-
-def own_model_tokens(name):
-    # Uma referência final precedida por hífen pode identificar o próprio acessório.
-    subject = without_compatibility(name)
-    ending = re.search(rf'\s+-\s*({MODEL_TOKEN})\s*$', name.upper())
-    subject = re.sub(rf'({MODEL_TOKEN})\s+({VARIANT_SUFFIX})\b',
-                     lambda match: '-'.join(match.groups()) if model_tokens(match[1]) else match[0], subject)
-    return model_tokens(subject) | (model_tokens(ending[1]) if ending else set())
-
-
-def declared_product_models(row):
-    reference = str(row.get('reference') or '').strip().upper()
-    name = row['name'].upper()
-    declared = re.findall(rf'\b(?:MODELO|REF(?:ERENCIA)?\.?)\s*:?\s+({MODEL_TOKEN})', without_compatibility(name))
-    ending = re.search(rf'\s+-\s*({MODEL_TOKEN})\s*$', name)
-    if ending:
-        declared.append(ending[1])
-    if reference in model_tokens(reference):
-        declared.append(reference)
-    return model_tokens(' '.join(declared))
-
-
-def suffix_difference(first, second):
-    shorter, longer = sorted((first, second), key=len)
-    if not longer.startswith(shorter):
-        return ''
-    ending = longer[len(shorter):]
-    suffix = r'(?:[A-Z]{1,8}|(?:V|REV)\d{1,3})'
-    if re.fullmatch(rf'[-._/]{suffix}', ending) or (
-            shorter[-1].isdigit() and re.fullmatch(suffix, ending)):
-        return ending.lstrip('-._/')
-    return ''
-
-
-def invoice_models(item):
-    return own_model_tokens(item['name']) or model_tokens(item['code'])
-
-
-def model_differences(item, row):
-    fiscal_ids = invoice_models(item)
-    order_ids = own_model_tokens(row['name']) or declared_product_models(row)
-    return [(fiscal, ordered, suffix) for fiscal in sorted(fiscal_ids)
-            for ordered in sorted(order_ids)
-            if (fiscal not in order_ids or ordered not in fiscal_ids)
-            and (suffix := suffix_difference(fiscal, ordered))]
-
-
-def model_warnings(item, row):
-    return [('note', f'Conferir modelo · SKU {row["sku"]} · NF-e {fiscal} · pedido {ordered}'
-                     f' · sem {suffix} no {"pedido" if len(fiscal) > len(ordered) else "XML"}.')
-            for fiscal, ordered, suffix in model_differences(item, row)]
-
-
-def product_conflicts(item, row, same_barcode=False, validated_model='', supplier_code=False):
-    fiscal, ordered = (without_compatibility(record['name']) for record in (item, row))
-    fiscal_type, order_type = (PRODUCT_TYPE.search(name) for name in (fiscal, ordered))
-    if fiscal_type and order_type and fiscal_type[1] != order_type[1]:
-        types = {fiscal_type[1], order_type[1]}
-        synonyms = ({'FONTE', 'ADAPTADOR'}, {'CABO', 'ADAPTADOR'})
-        if types & ACCESSORIES and not (same_barcode and types in synonyms):
-            return ['produto e acessório de tipos diferentes']
-    if not (same_barcode or supplier_code or validated_model):
-        # Uma referência repetida apenas como aplicação pode pertencer ao equipamento.
-        fiscal_models, ordered_models = own_model_tokens(item['name']), own_model_tokens(row['name'])
-        fiscal_targets = model_tokens(item['name']) - model_tokens(fiscal)
-        order_targets = model_tokens(row['name']) - model_tokens(ordered)
-        reference = str(row.get('reference') or '').strip().upper()
-        if not fiscal_models & ordered_models and reference and reference in (fiscal_targets | order_targets):
-            return ['modelo citado por compatibilidade']
-    differences = conflicting_attributes(fiscal, ordered)
-    for label, spec, factors in (
-            ('capacidade', r'(\d+(?:[.,]\d+)?)\s*(GB|TB)\b', {'GB': 1, 'TB': 1000}),
-            ('potência', r'(\d+(?:[.,]\d+)?)\s*(W|KW)\b', {'W': 1, 'KW': 1000})):
-        values = [{Decimal(amount.replace(',', '.')) * factors[unit]
-                   for amount, unit in re.findall(spec, name)} for name in (fiscal, ordered)]
-        if all(len(value) == 1 for value in values) and values[0] != values[1]:
-            differences.append(label)
-    for fiscal_model, ordered_model, _ in model_differences(item, row):
-        if (ordered_model != validated_model or fiscal_model != item['code'].strip().upper()
-                or own_model_tokens(item['name'])):
-            differences.append('modelo')
-            break
-    return differences
 
 
 class QuantityDifference(NamedTuple):
@@ -756,12 +651,13 @@ def related_order_blocks(invoice, source, assigned_lines=()):
     for order in related:
         if supplier_relationship(invoice['cnpj'], order['supplier_cnpj']) != 'related':
             raise ValueError(f'O CNPJ do pedido {order["id"]} não pertence à mesma raiz da NF-e.')
-        products = [(row, related_products(row, invoice_items)) for row in group_order_items(order['items'])]
+        grouped = group_order_items(order['items'])
+        products = [(row, related_products(row, invoice_items)) for row in grouped]
         for row, matches in products:
             for status, item in matches:
                 if not status.startswith(('Produto divergente', 'Verificar SKU')):
                     orders_by_line[item['line']].setdefault(order['id'], set()).add(row['sku'])
-        matches_by_order.append((order, products))
+        matches_by_order.append((order, products, Counter(row['sku'] for row in grouped)))
         if order.get('items_error'):
             unreadable_orders.append(order)
 
@@ -776,24 +672,36 @@ def related_order_blocks(invoice, source, assigned_lines=()):
             blocks.append(('action', f'Verificar pedido · SKU {skus} · {item["name"]}'
                                      f' · NF-e {short_quantity(item["qty"])} {item["unit"]}'
                                      f' · Pedidos candidatos: {order_numbers}. Confira o CNPJ do fornecedor.'))
-    for order, products in matches_by_order:
+    incompatible_lines = set()
+    for order, products, sku_counts in matches_by_order:
         ambiguous = [item for item in invoice_items if len(orders_by_line[item['line']]) == 1
                      and len(orders_by_line[item['line']].get(order['id'], ())) > 1]
+        incompatible = [(item, next(iter(skus))) for item in invoice_items
+                        if len(orders_by_line[item['line']]) == 1
+                        and len(skus := orders_by_line[item['line']].get(order['id'], ())) == 1
+                        and sku_counts[next(iter(skus))] > 1]
+        order_incompatible_lines = {item['line'] for item, _ in incompatible}
+        incompatible_lines.update(order_incompatible_lines)
         products = [(row, status, item) for row, matches in products
                     for status, item in group_related_invoice_lines(
                         (status, item) for status, item in matches
-                        if len(orders_by_line[item['line']]) <= 1
+                        if item['line'] not in order_incompatible_lines
+                        and len(orders_by_line[item['line']]) <= 1
                         and len(orders_by_line[item['line']].get(order['id'], ())) <= 1
                         and (not status.startswith(('Produto divergente', 'Verificar SKU'))
                              or not orders_by_line[item['line']]))]
-        if not products and not ambiguous:
+        if not products and not ambiguous and not incompatible:
             continue
         heading = f'Pedido {order["id"]} · {order["branch"]}'
-        if products and not ambiguous and all(status == 'Produto divergente' for _, status, _ in products):
+        if products and not ambiguous and not incompatible and all(status == 'Produto divergente' for _, status, _ in products):
             heading += ' · produto divergente'
         blocks.append(('heading', heading))
         blocks.append(('action', f'Conferir CNPJ do fornecedor · NF-e {establishment(invoice["cnpj"])}'
                                  f' · pedido {establishment(order["supplier_cnpj"])}.'))
+        for item, sku in incompatible:
+            shown_lines.add(item['line'])
+            blocks.append(('action', f'Linhas diferentes no pedido · SKU {sku} · '
+                           f'NF-e {short_quantity(item["qty"])} {item["unit"]} · Verificar linhas.'))
         for item in ambiguous:
             shown_lines.add(item['line'])
             skus = sorted(orders_by_line[item['line']][order['id']])
@@ -830,7 +738,8 @@ def related_order_blocks(invoice, source, assigned_lines=()):
         for order in unreadable_orders:
             blocks.append(('action', f'Pedido {order["id"]} · itens sem conferência no F7. {order["items_error"]}'))
         shown_lines.update(unresolved)
-    all_located = bool(invoice_items) and all(sum(map(len, orders_by_line[item['line']].values())) == 1 for item in invoice_items)
+    all_located = bool(invoice_items) and not incompatible_lines and all(
+        sum(map(len, orders_by_line[item['line']].values())) == 1 for item in invoice_items)
     return blocks, shown_lines, all_located
 
 

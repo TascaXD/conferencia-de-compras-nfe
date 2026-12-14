@@ -118,3 +118,9 @@ A raiz do repositório é a pasta do app. Registre um commit após validar cada 
 - Pedidos de outro estabelecimento usam as mesmas verificações de conflito. Quando o mesmo item tem dois SKUs candidatos no pedido, o resumo informa os candidatos uma vez e mantém o aviso de CNPJ. Linhas equivalentes do mesmo SKU continuam agrupadas.
 - A publicação executa a suíte da cópia portátil e valida os arquivos do manifesto antes de trocar o ponteiro de atualização. O pacote anterior fica disponível por versão. Para rollback, preserve a pasta e o ZIP da versão anterior e aponte o canal para o identificador de 12 caracteres já verificado.
 - Esta rodada verifica a interface e as regras por testes locais e portáteis. A leitura do F3/F7 com a nova versão ainda depende de validação em uma sessão aberta do Vendas.
+
+### Segunda auditoria de identificação e atualização
+
+- identidade_produto.py é compartilhado pelo motor de conferência e pela parada antecipada do leitor. Modelos de aplicação, variantes, numeração e especificações conflitantes pedem revisão. RAM e armazenamento são comparados pelos rótulos quando presentes. A associação de fornecedor validada para a fonte FT0012GT permanece com aviso.
+- O leitor protegido desta versão exige **v19**. Use Instalar Leitor.ps1 no host do Vendas elevado. A atualização do app portátil e a instalação do leitor protegido são etapas distintas.
+- A publicação verifica os arquivos SHA-256 do ZIP antes de trocar a versão ativa. A estrutura do manifesto de tamanhos continua legível pelos lançadores antigos. Para validar SHA-256 também na instalação e no cache, use o atualizador novo. Versões anteriores com manifesto continuam disponíveis para retorno. A exceção sem manifesto se restringe à cópia inicial anterior à interface atual.
