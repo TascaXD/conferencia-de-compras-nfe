@@ -167,6 +167,35 @@ def declared_product_models(row):
     return model_tokens(' '.join(declared))
 
 
+def suffix_difference(first, second):
+    shorter, longer = sorted((first, second), key=len)
+    if not longer.startswith(shorter):
+        return ''
+    ending = longer[len(shorter):]
+    if re.fullmatch(r'[-._/][A-Z]{1,8}', ending) or (
+            shorter[-1].isdigit() and re.fullmatch(r'[A-Z]{1,8}', ending)):
+        return ending.lstrip('-._/')
+    return ''
+
+
+def invoice_models(item):
+    return model_tokens(item['name']) | model_tokens(item['code'])
+
+
+def model_warnings(item, row):
+    invoice_ids = invoice_models(item)
+    order_ids = declared_product_models(row)
+    differences = []
+    for fiscal in sorted(invoice_ids - order_ids):
+        for ordered in sorted(order_ids - invoice_ids):
+            suffix = suffix_difference(fiscal, ordered)
+            if suffix:
+                missing = 'pedido' if len(fiscal) > len(ordered) else 'XML'
+                differences.append(('note', f'Conferir modelo · SKU {row["sku"]} · NF-e {fiscal} · '
+                                    f'pedido {ordered} · sem {suffix} no {missing}.'))
+    return differences
+
+
 class QuantityDifference(NamedTuple):
     order: str
     sku: str
@@ -260,6 +289,12 @@ def evaluate_with_differences(invoice, source, choices=None):
         conflicts = {sku for sku in identifiers if code and codes[sku] and code not in codes[sku]}
         verified = (barcode & identifiers if barcode and identifiers else barcode | identifiers) - conflicts
         selection = sorted(evidence_skus) if evidence_skus else candidates(item, products)
+        if not evidence_skus:
+            fiscal_models = invoice_models(item)
+            similar_models = {sku for ordered, skus in declared_models.items()
+                              if any(suffix_difference(fiscal, ordered) for fiscal in fiscal_models)
+                              for sku in skus}
+            selection = sorted(set(selection) | similar_models)
         sku = next(iter(verified)) if len(verified) == 1 and not conflicts and not identifier_conflict else ''
         chosen_order, chosen_sku = choices.get(item['line'], ('', ''))
         manual_choice = bool(chosen_sku and any(o['id'] == chosen_order for o, _ in indexed[chosen_sku]))
@@ -427,6 +462,9 @@ def report(invoice, source, choices=None):
                 blocks.append(('action', f'Código de barras inválido na NF-e · item {item["line"]} · {item["gtin"]}.'))
             if item.get('order'):
                 blocks.append(('note', f'Referência informada na NF-e (xPed) · {item["order"]}'))
+            matched_row = item.get('matched_row') or item.get('link', {}).get('row')
+            if matched_row:
+                blocks.extend(model_warnings(item, matched_row))
             conversion = conversion_note(item, sku)
             if conversion:
                 blocks.append(('note', conversion))
@@ -467,7 +505,7 @@ def report(invoice, source, choices=None):
         blocks.append(('action', f'Item {item["line"]} · {status}{choices_text}'))
         blocks.append(('body', f'{item["qty"]:f} {item["unit"]} · {item["name"]}\n'
                        f'Cód. fornecedor {item["code"]} · código de barras {item["gtin"] or "ausente"}'))
-        blocks.extend(candidate_blocks(selection, source['orders']))
+        blocks.extend(candidate_blocks(selection, source['orders'], item))
         if invalid_invoice_gtin(item):
             blocks.append(('action', f'Código de barras inválido na NF-e · {item["gtin"]}.'))
         if item.get('order'):
@@ -536,15 +574,20 @@ def pending_action(item, sku, status):
     return f'{status} · {product}.'
 
 
-def candidate_blocks(selection, orders):
-    if not selection:
-        return []
-    candidates_in_orders = {
-        (row['sku'], order['id'], str(row.get('reference') or 'não informada'), row['name'])
-        for order in orders for row in order['items'] if row['sku'] in selection
-    }
-    return [('body', f'Candidato · SKU {sku} · Ref. {reference} · Pedido {order} · {name}')
-            for sku, order, reference, name in sorted(candidates_in_orders)]
+def candidate_blocks(selection, orders, item):
+    blocks = []
+    seen = set()
+    for order in orders:
+        for row in order['items']:
+            key = (order['id'], row['sku'], row.get('reference'), row['name'])
+            if row['sku'] not in selection or key in seen:
+                continue
+            seen.add(key)
+            reference = row.get('reference') or 'não informada'
+            blocks.append(('body', f'Candidato · SKU {row["sku"]} · Ref. {reference} · '
+                                   f'Pedido {order["id"]} · {row["name"]}'))
+            blocks.extend(model_warnings(item, row))
+    return blocks
 
 
 def invoice_description_reference(item):
@@ -668,6 +711,7 @@ def related_order_blocks(invoice, source, assigned_lines=()):
                                        f' · {row["name"]}'))
             else:
                 blocks.append(('body', f'SKU {row["sku"]} · {item["name"]} · {status}.'))
+            blocks.extend(model_warnings(item, row))
             label = 'Conferir unidade' if unit_key(unit) != unit_key(item['unit']) else 'Quantidades'
             if label == 'Quantidades' and item['qty'] == row['qty']:
                 continue
@@ -725,6 +769,9 @@ def summary_report(invoice, source):
         order_rows = {row['sku']: row for row in grouped}
         rows = by_order[number]
         for item, sku, _ in rows:
+            matched_row = item.get('matched_row') or item.get('link', {}).get('row')
+            if matched_row:
+                blocks.extend(model_warnings(item, matched_row))
             conversion = conversion_note(item, sku)
             if conversion:
                 blocks.append(('note', conversion))
@@ -751,7 +798,7 @@ def summary_report(invoice, source):
         blocks.append(('heading', 'Itens da NF-e sem pedido confirmado'))
         for item, sku, status, selection in unmatched:
             blocks.append(('action', pending_action(item, sku, status)))
-            blocks.extend(candidate_blocks(selection, source['orders']))
+            blocks.extend(candidate_blocks(selection, source['orders'], item))
     return blocks + related
 
 

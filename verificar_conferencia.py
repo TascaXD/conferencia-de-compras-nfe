@@ -527,12 +527,25 @@ class ConferenciaTests(unittest.TestCase):
         self.row.update(sku='006854', gtin='7898494101029', qty='50', unit='UND',
                         name='FONTE COMPATIVEL NOTEBOOK ACER 3,424 -FT0012')
         self.assertIn('Quantidades conferem', self.summary())
+        self.assertIn('NF-e FT0012GT · pedido FT0012 · sem GT no pedido', self.summary())
         self.assertIn('modelo FT0012 associado ao código do fornecedor', self.display())
         self.item['code'] = 'FT0013GT'
         self.assertNotIn('Quantidades conferem', self.summary())
         self.item['code'] = 'FT0012GT'
         self.row['name'] += '0'
         self.assertNotIn('Quantidades conferem', self.summary())
+
+    def test_modelos_com_sufixo_aparecem_sem_confirmar_variante(self):
+        self.item.update(code='AB2450-PRO', name='Peça', gtin='')
+        self.row.update(reference='AB2450', name='Componente', gtin='')
+        self.assertIn('NF-e AB2450-PRO · pedido AB2450 · sem PRO no pedido', self.summary())
+        self.assertFalse(self.evaluate()[1])
+        self.item['code'], self.row['reference'] = 'AB2450', 'AB2450-PRO'
+        self.assertIn('sem PRO no XML', self.summary())
+        self.item['code'] = 'AB2450-PRO'
+        self.assertNotIn('Conferir modelo', self.summary())
+        self.item['code'] = 'AB2451-PRO'
+        self.assertNotIn('Conferir modelo', self.summary())
 
     def test_referencia_exata_quando_gtin_do_pedido_esta_ilegivel(self):
         self.item.update(code='12345678', name='Adaptador USB - 12345678', qty=Decimal(13))
