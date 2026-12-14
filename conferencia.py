@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 import re
 import tkinter as tk
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, messagebox
 from typing import NamedTuple
 import unicodedata
 import xml.etree.ElementTree as ET
@@ -873,45 +873,21 @@ def live_source(invoice, cancel=None, on_progress=None):
 
 class App:
     def __init__(self, window):
+        from interface_compras import PurchaseView
+
         self.window = window
-        window.title('Conferência de Compras')
-        window.geometry('880x680')
-        window.minsize(580, 420)
-        header = tk.Frame(window, bg='#143849', padx=20, pady=14)
-        header.pack(fill='x')
-        tk.Label(header,text='Conferência de compras',font=('Segoe UI Semibold',19),
-                 bg='#143849',fg='white').pack(side='left')
-        self.button = ttk.Button(header,text='Selecionar XML',command=self.open_xml)
-        self.button.pack(side='right')
-        self.cancel_button = ttk.Button(header, text='Cancelar', command=self.cancel_query, state='disabled')
-        self.cancel_button.pack(side='right', padx=8)
-        self.resume_button = ttk.Button(header, text='Continuar', command=self.resume, state='disabled')
-        self.resume_button.pack(side='right')
+        self.view = PurchaseView(window, self.open_xml, self.resume, self.cancel_query)
+        self.button = self.view.button
+        self.resume_button = self.view.resume_button
+        self.cancel_button = self.view.cancel_button
+        self.text = self.view.text
         self.loaded = None
         self.cancel = None
         self.closing = False
         window.protocol('WM_DELETE_WINDOW', self.close)
-        pane = ttk.Frame(window, padding=(18, 12))
-        pane.pack(fill='both', expand=True)
-        self.text = tk.Text(pane, wrap='word', relief='flat', padx=12, pady=8,
-                            font=('Segoe UI', 11), background='white')
-        scroll = ttk.Scrollbar(pane, command=self.text.yview)
-        self.text.configure(yscrollcommand=scroll.set)
-        scroll.pack(side='right', fill='y')
-        self.text.pack(fill='both',expand=True)
-        for tag,size,color in [('title',17,'#163849'),('heading',13,'#164e64'),
-                               ('body',11,'#233946'),('action',11,'#814d16'),('note',10,'#526572')]:
-            self.text.tag_configure(tag,font=('Segoe UI Semibold' if tag in ('title','heading') else 'Segoe UI',size),
-                                    foreground=color,spacing1=9 if tag in ('title','heading') else 1,spacing3=2)
-        self.show([('body','Selecione o XML da nota para buscar os pedidos no Intersig.')])
 
     def show(self, blocks):
-        self.text.configure(state='normal')
-        self.text.delete('1.0','end')
-        for tag, line in blocks:
-            self.text.insert('end',line+'\n',tag)
-        self.text.configure(state='disabled')
-        self.text.yview_moveto(0)
+        self.view.render(blocks, self.loaded, self.cancel is not None)
 
     def open_xml(self):
         path = filedialog.askopenfilename(filetypes=[('NF-e', '*.xml')])
