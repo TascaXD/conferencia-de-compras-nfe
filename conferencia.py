@@ -15,6 +15,7 @@ from importar_pedidos import (cnpj, confirmed_description_reference, conflicting
 
 
 ROOT = Path(__file__).resolve().parent
+SUPPLIER_PRODUCT_MODELS = {('09453343000186', 'FT0012GT'): 'FT0012'}
 ALIASES = {'CTRL': 'CONTROLE', 'C': 'COM', 'S': 'SEM', 'SWTCH': 'SWITCH'}
 VARIANTS = {'PRETO', 'BRANCO', 'VERDE', 'AZUL', 'VERMELHO', 'ROSA',
             'ROXO', 'INDIGO', 'XBOX', 'SWITCH', 'PS5', 'PS4'}
@@ -116,7 +117,7 @@ def finite_quantity(value, sku):
 
 def unit_key(value):
     value = str(value or '').strip().upper()
-    return 'UN' if value in {'UN', 'UND', 'UNID', 'PCA', 'PÇA'} else value
+    return 'UN' if value in {'UN', 'UND', 'UNID', 'PC', 'PCA', 'PÇA'} else value
 
 
 def group_order_items(items):
@@ -209,7 +210,14 @@ def evaluate_with_differences(invoice, source, choices=None):
             observations.append(f'Item {item["line"]} · Código de barras inválido na NF-e: {item["gtin"]}.')
         barcode = {sku for sku, values in codes.items() if code and code in values}
         supplier = {sku for sku, values in supplier_codes.items() if item['code'] and item['code'] in values}
+        model = SUPPLIER_PRODUCT_MODELS.get((supplied_cnpj, item['code'].strip().upper()))
+        model_skus = set()
+        if model:
+            model_skus = {sku for sku, entries in indexed.items() for _, row in entries
+                          if (str(row.get('reference') or '').strip().upper() == model or
+                              re.search(rf'\s+-\s*{re.escape(model)}\s*$', row['name'], re.I))}
         reference = order_references.get(confirmed_description_reference(item), set())
+        reference = reference | model_skus
         evidence_skus = barcode | supplier | reference
         identifiers = supplier & reference if supplier and reference else supplier | reference
         identifier_conflict = bool(supplier and reference and not identifiers)
@@ -296,7 +304,8 @@ def evaluate_with_differences(invoice, source, choices=None):
                     if sku in supplier:
                         evidence.append('código do fornecedor')
                     if sku in reference:
-                        evidence.append('referência do pedido confirmada no código e na descrição da NF-e')
+                        evidence.append(f'modelo {model} associado ao código do fornecedor' if sku in model_skus else
+                                        'referência do pedido confirmada no código e na descrição da NF-e')
                 item = {**item, 'matched_order': order['id'],
                         'link': {'row': row, 'quantity': amount, 'evidence': ' + '.join(evidence)}}
         results.append((item, sku, status, []))

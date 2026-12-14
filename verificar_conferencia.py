@@ -504,6 +504,20 @@ class ConferenciaTests(unittest.TestCase):
         self.assertEqual(rows[0][2], 'Código de barras conflitante')
         self.assertFalse(actions)
 
+    def test_modelo_da_fonte_vincula_codigo_do_fornecedor_sem_codigo_de_barras(self):
+        self.invoice['cnpj'] = self.source['supplier_cnpj'] = '09453343000186'
+        self.item.update(code='FT0012GT', gtin='SEM GTIN', qty=Decimal(50), unit='PC',
+                         name='FONTE COMPATIVEL COM ACER 19V 3.42A PINO 5.5MM*1.7MM')
+        self.row.update(sku='006854', gtin='7898494101029', qty='50', unit='UND',
+                        name='FONTE COMPATIVEL NOTEBOOK ACER 3,424 -FT0012')
+        self.assertIn('Quantidades conferem', self.summary())
+        self.assertIn('modelo FT0012 associado ao código do fornecedor', self.display())
+        self.item['code'] = 'FT0013GT'
+        self.assertNotIn('Quantidades conferem', self.summary())
+        self.item['code'] = 'FT0012GT'
+        self.row['name'] += '0'
+        self.assertNotIn('Quantidades conferem', self.summary())
+
     def test_referencia_exata_quando_gtin_do_pedido_esta_ilegivel(self):
         self.item.update(code='12345678', name='Adaptador USB - 12345678', qty=Decimal(13))
         self.row.update(reference='12345678', gtin='1234567890123', qty='12')
