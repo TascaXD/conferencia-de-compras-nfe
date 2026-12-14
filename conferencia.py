@@ -16,6 +16,8 @@ from importar_pedidos import (cnpj, confirmed_description_reference, conflicting
 
 ROOT = Path(__file__).resolve().parent
 SUPPLIER_PRODUCT_MODELS = {('09453343000186', 'FT0012GT'): 'FT0012'}
+MODEL_TOKEN = r'[A-Z0-9]+(?:[._/-]+[A-Z0-9]+)*'
+SPECIFICATION_TOKEN = re.compile(r'[0-9]+(?:[.,][0-9]+)?(?:V(?:AC|DC)?|W|A|MA|MAH|MM|CM|GB|TB|HZ|KHZ|MHZ|GHZ)')
 ALIASES = {'CTRL': 'CONTROLE', 'C': 'COM', 'S': 'SEM', 'SWTCH': 'SWITCH'}
 VARIANTS = {'PRETO', 'BRANCO', 'VERDE', 'AZUL', 'VERMELHO', 'ROSA',
             'ROXO', 'INDIGO', 'XBOX', 'SWITCH', 'PS5', 'PS4'}
@@ -145,6 +147,26 @@ def invalid_invoice_gtin(item):
     return bool(raw and text_key(raw) != 'SEM GTIN' and not gtin(raw))
 
 
+def model_tokens(text):
+    return {token for token in re.findall(MODEL_TOKEN, text.upper())
+            if len(token) >= 5 and any(char.isalpha() for char in token)
+            and sum(char.isdigit() for char in token) >= 2
+            and not SPECIFICATION_TOKEN.fullmatch(token)
+            and not re.fullmatch(r'(?:USB|DDR|HDMI|PCI|IP|CAT|SATA)[0-9.]+', token)}
+
+
+def declared_product_models(row):
+    reference = str(row.get('reference') or '').strip().upper()
+    name = row['name'].upper()
+    declared = re.findall(rf'\b(?:MODELO|REF(?:ER[EÊ]NCIA)?\.?)\s*:?\s+({MODEL_TOKEN})', name)
+    ending = re.search(rf'\s+-\s*({MODEL_TOKEN})\s*$', name)
+    if ending:
+        declared.append(ending[1])
+    if reference in model_tokens(reference):
+        declared.append(reference)
+    return model_tokens(' '.join(declared))
+
+
 class QuantityDifference(NamedTuple):
     order: str
     sku: str
@@ -176,6 +198,8 @@ def evaluate_with_differences(invoice, source, choices=None):
     catalog_codes = defaultdict(set)
     supplier_codes = defaultdict(set)
     order_references = defaultdict(set)
+    declared_models = defaultdict(set)
+    description_models = defaultdict(set)
     order_ids = set()
     for product in products.values():
         if gtin(product.get('gtin')):
@@ -198,6 +222,10 @@ def evaluate_with_differences(invoice, source, choices=None):
             reference = str(row.get('reference') or '').strip().upper()
             if reference:
                 order_references[reference].add(sku)
+            for model in model_tokens(row['name']):
+                description_models[model].add(sku)
+            for model in declared_product_models(row):
+                declared_models[model].add(sku)
     destination = source.get('branches', {}).get(invoice['recipient'])
     results, actions, observations, provisional = [], [], [], []
     holds = set()
@@ -217,7 +245,15 @@ def evaluate_with_differences(invoice, source, choices=None):
                           if (str(row.get('reference') or '').strip().upper() == model or
                               re.search(rf'\s+-\s*{re.escape(model)}\s*$', row['name'], re.I))}
         reference = order_references.get(confirmed_description_reference(item), set())
-        reference = reference | model_skus
+        exact_model_skus = set()
+        if not code:
+            invoice_code = item['code'].strip().upper()
+            if invoice_code in model_tokens(invoice_code):
+                exact_model_skus.update(order_references.get(invoice_code, ()))
+                exact_model_skus.update(description_models.get(invoice_code, ()))
+            for invoice_model in model_tokens(item['name']):
+                exact_model_skus.update(declared_models.get(invoice_model, ()))
+        reference = reference | model_skus | exact_model_skus
         evidence_skus = barcode | supplier | reference
         identifiers = supplier & reference if supplier and reference else supplier | reference
         identifier_conflict = bool(supplier and reference and not identifiers)
@@ -303,9 +339,12 @@ def evaluate_with_differences(invoice, source, choices=None):
                         evidence.append('código de barras de outra linha do SKU na captura')
                     if sku in supplier:
                         evidence.append('código do fornecedor')
-                    if sku in reference:
-                        evidence.append(f'modelo {model} associado ao código do fornecedor' if sku in model_skus else
-                                        'referência do pedido confirmada no código e na descrição da NF-e')
+                    if sku in model_skus:
+                        evidence.append(f'modelo {model} associado ao código do fornecedor')
+                    elif sku in exact_model_skus:
+                        evidence.append('modelo ou referência exata em comum')
+                    elif sku in reference:
+                        evidence.append('referência do pedido confirmada no código e na descrição da NF-e')
                 item = {**item, 'matched_order': order['id'],
                         'link': {'row': row, 'quantity': amount, 'evidence': ' + '.join(evidence)}}
         results.append((item, sku, status, []))
@@ -528,6 +567,8 @@ def matches_product_reference(reference, item):
 def related_products(order_item, invoice_items):
     order_gtin = gtin(order_item.get('gtin'))
     reference = text_key(order_item.get('reference') or '')
+    models = declared_product_models(order_item)
+    description_models = model_tokens(order_item['name'])
     identified, similar = [], []
     for item in invoice_items:
         invoice_gtin = gtin(item['gtin'])
@@ -536,6 +577,12 @@ def related_products(order_item, invoice_items):
             identified.append(('mesmo código de barras', item))
             continue
         different_gtins = order_gtin and invoice_gtin and order_gtin != invoice_gtin
+        supplier_code = item['code'].strip().upper()
+        if not invoice_gtin and (supplier_code in (models | description_models) or
+                                 models & model_tokens(item['name'])):
+            if not conflicting_attributes(item['name'], order_item['name']):
+                identified.append(('Referência em comum', item))
+                continue
         if matches_product_reference(reference, item) and not different_gtins:
             identified.append(('Referência em comum', item))
             continue

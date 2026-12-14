@@ -504,6 +504,22 @@ class ConferenciaTests(unittest.TestCase):
         self.assertEqual(rows[0][2], 'Código de barras conflitante')
         self.assertFalse(actions)
 
+    def test_modelos_sem_codigo_de_barras_por_referencia_ou_descricao(self):
+        self.item.update(gtin='', qty=Decimal(10), code='AB-2450', name='Adaptador portátil')
+        self.row.update(gtin='', reference='AB-2450')
+        self.assertIn('Quantidades conferem', self.summary())
+        self.assertIn('modelo ou referência exata em comum', self.display())
+        self.row.update(reference='', name='Adaptador modelo AB-2450 sem cabo')
+        self.item.update(code='FORNEC-99', name='Adaptador portátil AB-2450')
+        self.assertIn('Quantidades conferem', self.summary())
+        for name in ('Adaptador portátil X-AB-2450-PLUS', 'Adaptador portátil USB30'):
+            self.item['name'] = name
+            self.assertNotIn('Quantidades conferem', self.summary())
+        self.item['name'] = 'Adaptador portátil AB-2450'
+        self.order['items'].append(dict(self.row, sku='000002'))
+        self.assertIn('Verificar SKU', self.summary())
+        self.assertNotIn('Quantidades conferem', self.summary())
+
     def test_modelo_da_fonte_vincula_codigo_do_fornecedor_sem_codigo_de_barras(self):
         self.invoice['cnpj'] = self.source['supplier_cnpj'] = '09453343000186'
         self.item.update(code='FT0012GT', gtin='SEM GTIN', qty=Decimal(50), unit='PC',
