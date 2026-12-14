@@ -640,15 +640,19 @@ def related_products(order_item, invoice_items):
 
 
 def conflicting_invoice_lines(confirmed):
-    uncertain = set()
-    for index, first in enumerate(confirmed):
-        for second in confirmed[index + 1:]:
-            if unit_key(first['unit']) != unit_key(second['unit']):
-                continue
+    # As quantidades são somadas nas linhas originais. Só a comparação usa representantes.
+    representatives = {}
+    for item in confirmed:
+        key = (' '.join(item['name'].upper().split()), gtin(item['gtin']),
+               item['code'].strip().upper(), unit_key(item['unit']))
+        representatives.setdefault(key, item)
+    distinct = list(representatives.values())
+    for index, first in enumerate(distinct):
+        for second in distinct[index + 1:]:
             a, b = gtin(first['gtin']), gtin(second['gtin'])
             if (a and b and a != b) or product_conflicts(first, second, bool(a and a == b)):
-                uncertain.update((first['line'], second['line']))
-    return uncertain
+                return {item['line'] for item in confirmed}
+    return set()
 
 
 def group_related_invoice_lines(matches):

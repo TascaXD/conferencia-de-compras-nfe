@@ -7,19 +7,27 @@ from importar_pedidos import voltage_ranges
 
 
 MODEL_TOKEN = r'[A-Z0-9]+(?:[._/-]+[A-Z0-9]+)*'
-SPECIFICATION_TOKEN = re.compile(r'[0-9]+(?:[.,][0-9]+)?(?:V(?:AC|DC)?|W|A|MA|MAH|MM|CM|GB|TB|HZ|KHZ|MHZ|GHZ)')
+SPECIFICATION_TOKEN = re.compile(r'[0-9]+(?:[.,][0-9]+)?(?:V(?:AC|DC)?|K?VA|K?W|A|MA|MAH|MM|CM|[KMGT]?B(?:PS|/S)?|[KMG]?HZ)')
 
 
-PACK_UNITS = {'CX': 'CX', 'CAIXA': 'CX', 'PCT': 'PCT', 'PACOTE': 'PCT'}
+PACK_UNITS = {'CX': 'CX', 'CAIXA': 'CX', 'PCT': 'PCT', 'PACOTE': 'PCT', 'KIT': 'KIT'}
 COUNT_UNIT = r'(?:UN(?:D|ID(?:ADES?)?)?|PCS?|PÇS?|FLS?|FOLHAS?|PEÇAS?)'
-PACK_TOKEN = re.compile(rf'(?:(?:CX|CAIXA|PCT|PACOTE|KIT|UN|UND|C)/\d+{COUNT_UNIT}?|\d+{COUNT_UNIT})')
+PACK_PREFIX = r'(?:CX|CAIXA|PCT|PACOTE|KIT)'
+PACK_SEPARATOR = r'(?:/|-|C\s*/|(?:COM|DE)\s+)'
+PACK_TOKEN = re.compile(
+    rf'(?:(?:{PACK_PREFIX}\.?{PACK_SEPARATOR}|(?:UN|UND|C)/)\d+{COUNT_UNIT}?|\d+{COUNT_UNIT})')
 PACK_FACTOR = re.compile(
-    rf'(?<![\w/])(?:(?:CX|CAIXA|PCT|PACOTE)\.?\s*(?:/|COM\s+|C\s*/)|C\s*/)'
-    rf'\s*([1-9]\d*)\s*{COUNT_UNIT}?\b', re.I)
+    rf'(?<![\w/])(?:(?:{PACK_PREFIX}\.?\s*{PACK_SEPARATOR}|C\s*/)\s*'
+    rf'([1-9]\d*)\s*{COUNT_UNIT}?|([1-9]\d*)\s*{COUNT_UNIT})\b', re.I)
+PACK_HINT = re.compile(rf'\b{PACK_PREFIX}\.?\s*{PACK_SEPARATOR}', re.I)
+
+
+def incomplete_pack(name):
+    return any(not PACK_FACTOR.match(name, hint.start()) for hint in PACK_HINT.finditer(name))
 
 
 def pack_sizes(name):
-    return {int(size) for size in PACK_FACTOR.findall(name)}
+    return {int(explicit or count) for explicit, count in PACK_FACTOR.findall(name)}
 
 
 def pack_unit(unit):
@@ -220,7 +228,7 @@ def specification_conflicts(fiscal, ordered):
 
 
 def explicit_variants(name):
-    subject = without_compatibility(name)
+    subject = name.upper()
     colors = set(re.findall(r'\b(PRET|BRANC|VERMELH|AMAREL|ROX)[OA]\b', subject))
     colors.update(re.findall(r'\b(?:AZUL|VERDE|ROSA|PRATA|CINZA)\b', subject))
     modes = set()
@@ -259,7 +267,8 @@ def product_conflicts(item, row, same_barcode=False, validated_model='', supplie
     unit = pack_unit(item.get('unit'))
     if unit and unit == pack_unit(row.get('unit')):
         fiscal_sizes, order_sizes = (pack_sizes(record['name']) for record in (item, row))
-        if (fiscal_sizes or order_sizes) and (fiscal_sizes != order_sizes or len(fiscal_sizes) != 1):
+        incomplete = any(incomplete_pack(record['name']) for record in (item, row))
+        if incomplete or ((fiscal_sizes or order_sizes) and (fiscal_sizes != order_sizes or len(fiscal_sizes) != 1)):
             differences.append('embalagem')
     for fiscal_model, ordered_model, _ in model_differences(item, row):
         if not (validated_model and ordered_model == validated_model

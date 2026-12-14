@@ -85,6 +85,8 @@ class PrioridadeDePedidosTests(unittest.TestCase):
 
         entries = [(0, '11', 'FILIAL SC', None), (1, '12', 'MATRIZ', None)]
         for name, conflict in (
+                ('MOUSE AB2450 PARA NOTEBOOK SEM FIO', 'MOUSE AB2450 PARA NOTEBOOK COM FIO'),
+                ('CONECTOR AB2450 CX DE 5 UN', 'CONECTOR AB2450 CX DE 10 UN'),
                 ('MOUSE AB2450 SEM FIO', 'MOUSE AB2450 COM FIO'),
                 ('FONTE ENTRADA 100-240V PARA NOTEBOOK SAIDA 19V', 'FONTE ENTRADA 100-240V PARA NOTEBOOK SAIDA 12V'),
                 ('CONECTOR AB2450 CX/5UN', 'CONECTOR AB2450 CX/10UN'),
@@ -96,7 +98,7 @@ class PrioridadeDePedidosTests(unittest.TestCase):
                 ('SMARTPHONE AB2450 256GB', 'SMARTPHONE AB2450 128GB'),
                 ('IMPRESSORA AB2450', 'TONER COMPATÍVEL COM AB2450')):
             with self.subTest(name=name):
-                product = dict(gtin=GTIN, code='AB2450', name=name, unit='CX' if 'CX/' in name else 'UN')
+                product = dict(gtin=GTIN, code='AB2450', name=name, unit='CX' if ' CX' in name else 'UN')
                 invoice = dict(cnpj='12345678000111', recipient='04912543000306', products=[product])
                 rows = [[dict(product, sku='000001', name=conflict)], [dict(product, sku='000002')]]
                 with (patch.object(reader, 'control_text', return_value='FORNECEDOR'),
@@ -653,7 +655,8 @@ class ConferenciaTests(unittest.TestCase):
 
     def test_matriz_de_embalagens(self):
         formats = ('CX/{}', 'CX/{}UN', 'CX/{} UN', 'CX C/{}', 'CX COM {} UN',
-                   'CX. C/{}', 'CAIXA COM {} UN', 'CX COM {}UN')
+                   'CX. C/{}', 'CAIXA COM {} UN', 'CX COM {}UN',
+                   'CX {} UN', 'CX DE {} UN', 'CAIXA DE {} UN', 'CAIXA {} UN')
         failures = []
         for fiscal, ordered, qty, barcode, size in product(formats, formats, (10, 15), ('', GTIN), (5, 10)):
             self.item.update(name='CONECTOR AB2450 ' + fiscal.format(size), gtin=barcode,
@@ -669,7 +672,7 @@ class ConferenciaTests(unittest.TestCase):
     def test_contagens_nao_sao_modelos(self):
         from identidade_produto import model_tokens
         self.assertIn('AB/1234', model_tokens('Modelo AB/1234'))
-        for count, qty in product(('C/100', '100UN', '500FLS'), (10, 15)):
+        for count, qty in product(('C/100', '100UN', '500FLS', '500VA', '1000MBPS', 'CX.C/100', 'PCT-100'), (10, 15)):
             self.item.update(name='ABRACADEIRA NYLON ' + count, code='FF1234', gtin='', unit='PCT', qty=Decimal(qty))
             self.row.update(name='CONECTOR RJ45 - ' + count, reference='XY3232', gtin='', unit='PCT')
             self.assertFalse(self.evaluate()[1])
@@ -712,6 +715,45 @@ class ConferenciaTests(unittest.TestCase):
             self.assertFalse(self.evaluate()[1])
             self.assertIn(first, self.summary())
             self.assertIn(second, self.summary())
+
+    def test_variantes_com_conversao_e_item_independente(self):
+        for names, qty, reverse, barcode in product(
+                (('FONTE AB2450 12V', 'FONTE AB2450 19V'), ('MOUSE AB2450 PRETO', 'MOUSE AB2450 BRANCO'),
+                 ('NOTEBOOK AB2450 SSD 256GB', 'NOTEBOOK AB2450 SSD 512GB')),
+                (6, 11), (True, False), ('', GTIN)):
+            self.row.update(name=names[0].split()[0] + ' AB2450', gtin=barcode, reference='AB2450')
+            self.order['items'] = [self.row, dict(self.row, sku='000002', name='Teclado', gtin=OTHER_GTIN, reference='')]
+            box = dict(self.item, line='1', code='AB2450', name=names[0] + ' CX/4', unit='CX', qty=Decimal(1), gtin=barcode)
+            loose = dict(box, line='2', name=names[1], unit='UN', qty=Decimal(qty))
+            other = dict(loose, line='3', code='T', name='Teclado', gtin=OTHER_GTIN, qty=Decimal(15))
+            self.invoice['items'] = [loose, box, other] if reverse else [box, loose, other]
+            rendered = self.summary()
+            self.assertIn('Verificar SKU', rendered)
+            self.assertIn(names[0], rendered)
+            self.assertIn(names[1], rendered)
+            self.assertIn('Ajustar quantidade · SKU 000002', rendered)
+            self.assertNotIn('Ajustar quantidade · SKU 000001', rendered)
+            loose['name'] = names[0]
+            self.assertNotIn('Verificar SKU', self.summary())
+
+    def test_variantes_depois_de_para_e_conteudo_em_pacotes(self):
+        for first, second, unit in (('MOUSE PARA NOTEBOOK SEM FIO', 'MOUSE PARA NOTEBOOK COM FIO', 'UN'),
+                                    ('MOUSE PARA NOTEBOOK, PRETO', 'MOUSE PARA NOTEBOOK BRANCO', 'UN'),
+                                    ('CONECTOR 100UN', 'CONECTOR 50UN', 'PCT'),
+                                    ('CONECTOR KIT/5', 'CONECTOR KIT/10', 'KIT')):
+            self.item.update(name=first, code='AB2450', qty=Decimal(15), gtin='', unit=unit)
+            self.row.update(name=second, reference='AB2450', gtin='', unit=unit)
+            self.assertFalse(self.evaluate()[1])
+            self.assertNotRegex(self.summary(), 'Ajustar quantidade|Quantidades conferem|Deixar em aberto')
+
+    def test_linha_generica_nao_oculta_conflito_no_final(self):
+        self.row.update(name='MOUSE AB2450', qty='120')
+        self.invoice['items'] = [dict(self.item, line=str(i + 1), name='MOUSE AB2450 PRETO', qty=Decimal(1))
+                                 for i in range(120)]
+        self.item['name'] = 'MOUSE AB2450'
+        self.assertIn('Quantidades conferem', self.summary())
+        self.invoice['items'][-1]['name'] = 'MOUSE AB2450 BRANCO'
+        self.assertIn('Verificar SKU', self.summary())
 
     def test_caixa_nao_identifica_produto(self):
         self.item.update(name='PAPEL A4 CX/10', code='FF1234', gtin='', unit='CX')

@@ -134,3 +134,7 @@ A raiz do repositório é a pasta do app. Registre um commit após validar cada 
 ### Quinta auditoria
 
 Leitor protegido v21. A conferência usa o tipo de embalagem e o fator declarado, compara variantes entre linhas fiscais do mesmo SKU antes de somar e confere saída elétrica, cor e conexão. A regressão de embalagens combina oito grafias por lado, dois fatores, duas quantidades e presença ou ausência de código de barras. O resumo de produto divergente mostra os dois documentos.
+
+### Sexta auditoria
+
+Leitor v22. A matriz de embalagens cobre 1.152 combinações. A comparação entre itens da NF-e usa representantes de descrições repetidas, considera variantes mesmo entre caixas e avulsos e preserva todas as linhas na soma. Cor e conexão após PARA podem exigir revisão. Medidas de velocidade, potência aparente e contagens ficam fora dos modelos.
