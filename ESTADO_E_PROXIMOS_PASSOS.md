@@ -111,3 +111,10 @@ A raiz do repositório é a pasta do app. Registre um commit após validar cada 
 - A publicação roda a verificação offline antes de apontar `atual.txt` para o pacote da nova versão. O lançador copia e extrai o pacote em `%LOCALAPPDATA%\ConferenciaCompras\versoes` antes de abrir o Python pelo disco local da sessão. Se a atualização falhar, a última versão local ou a cópia inicial continua disponível. O programa em uso permanece na pasta da versão anterior.
 - O atualizador confere os arquivos do manifesto e reinstala uma cópia danificada a partir do pacote publicado. Em uma instalação que já usa o atualizador antigo, substitua `atualizar_conferencia.py` uma vez na pasta que contém `Atualizar e Abrir.cmd` para ativar esse reparo.
 - O modo normal usa o leitor da versão publicada. Mudanças no leitor protegido de Arquivos de Programas exigem instalação pelo administrador autorizado no host em que o Vendas exige elevação.
+
+## Proteções de identificação de produtos
+
+- Descrição, código fiscal do fornecedor e referência do pedido são considerados conforme a origem. Modelo citado como aplicação aponta para candidato. Divergências de tipo, sufixo de modelo ou especificação explícita podem exigir revisão antes do cálculo de saldo. Para a fonte FT0012GT, a associação validada no fornecedor mantém o aviso de GT.
+- Pedidos de outro estabelecimento usam as mesmas verificações de conflito. Quando o mesmo item tem dois SKUs candidatos no pedido, o resumo informa os candidatos uma vez e mantém o aviso de CNPJ. Linhas equivalentes do mesmo SKU continuam agrupadas.
+- A publicação executa a suíte da cópia portátil e valida os arquivos do manifesto antes de trocar o ponteiro de atualização. O pacote anterior fica disponível por versão. Para rollback, preserve a pasta e o ZIP da versão anterior e aponte o canal para o identificador de 12 caracteres já verificado.
+- Esta rodada verifica a interface e as regras por testes locais e portáteis. A leitura do F3/F7 com a nova versão ainda depende de validação em uma sessão aberta do Vendas.

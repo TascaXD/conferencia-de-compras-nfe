@@ -547,6 +547,77 @@ class ConferenciaTests(unittest.TestCase):
         self.item['code'] = 'AB2451-PRO'
         self.assertNotIn('Conferir modelo', self.summary())
 
+    def test_modelo_de_equipamento_nao_identifica_acessorio(self):
+        for equipment, accessory in (
+                ('Impressora laser', 'Toner compatível com impressora'),
+                ('Impressora laser', 'Cartucho compatível com impressora'),
+                ('Tablet', 'Capa para tablet'), ('Notebook', 'Fonte para notebook'),
+                ('Notebook', 'Bateria para notebook'), ('Celular', 'Película para celular'),
+                ('Monitor', 'Suporte para monitor'), ('Cabo', 'Adaptador para cabo')):
+            for invoice_name, order_name in ((equipment, accessory), (accessory, equipment)):
+                with self.subTest(invoice=invoice_name, order=order_name):
+                    self.item.update(code='AB2450', gtin='', name=f'{invoice_name} AB2450')
+                    self.row.update(reference='AB2450', gtin='', name=f'{order_name} AB2450')
+                    self.assertFalse(self.evaluate()[1])
+                    rendered = self.summary()
+                    self.assertIn('SKU 000001', rendered)
+                    for message in ('Ajustar quantidade', 'Deixar em aberto', 'Quantidades conferem'):
+                        self.assertNotIn(message, rendered)
+
+    def test_fontes_equivalentes_com_descricoes_diferentes(self):
+        self.item.update(code='FT1234', gtin='', name='Fonte compatível com notebook ACER', qty=Decimal(10))
+        self.row.update(reference='FT1234', gtin='', name='FONTE PARA NOTEBOOK ACER')
+        self.assertIn('Quantidades conferem', self.summary())
+        self.assertIn('Vinculado', self.evaluate()[0][0][2])
+
+    def test_modelo_na_descricao_prevalece_sobre_codigo_igual(self):
+        for suffix in ('PRO', 'PLUS', 'MAX', 'MINI', 'LITE', 'ULTRA', 'SE', 'GT', 'V2', 'V3', 'REV2'):
+            for base, variant in (('AB2450', f'AB2450-{suffix}'), (f'AB2450-{suffix}', 'AB2450')):
+                with self.subTest(base=base, variant=variant):
+                    self.item.update(code='AB2450', gtin='', name=f'TABLET {variant}')
+                    self.row.update(reference='AB2450', gtin='', name=f'TABLET MODELO {base}')
+                    self.assertFalse(self.evaluate()[1])
+                    self.assertIn(f'NF-e {variant} · pedido {base}', self.summary())
+
+    def test_modelo_de_aplicacao_nao_confirma_duas_pecas(self):
+        self.item.update(code='AB2450', gtin='', name='Toner de reposição para impressora AB2450')
+        self.row.update(reference='AB2450', gtin='', name='Toner compatível com impressora AB2450')
+        self.assertFalse(self.evaluate()[1])
+        self.assertIn('Verificar SKU', self.summary())
+
+    def test_mesmo_modelo_com_abreviacao_e_acentos(self):
+        self.item.update(code='AB2450', gtin='', name='Módulo de alimentação AB2450', qty=Decimal(10))
+        self.row.update(reference='AB2450', gtin='', name='MOD ALIMENTACAO AB2450')
+        self.assertIn('Quantidades conferem', self.summary())
+        self.assertNotIn('Conferir modelo', self.summary())
+
+    def test_modelo_com_sufixo_separado_por_espaco_bloqueia_ajuste(self):
+        self.item.update(code='AB2450', gtin=GTIN, name='TABLET AB2450 PRO')
+        self.row.update(reference='AB2450', name='TABLET AB2450')
+        self.assertFalse(self.evaluate()[1])
+        self.assertIn('NF-e AB2450-PRO · pedido AB2450', self.summary())
+
+    def test_gtin_duplicado_no_pedido_sinaliza_dois_skus(self):
+        self.order['items'].append(dict(self.row, sku='000002'))
+        rows, actions, _, _ = self.evaluate()
+        self.assertEqual(rows[0][3], ['000001', '000002'])
+        self.assertFalse(actions)
+        self.assertIn('Verificar SKU', self.summary())
+
+    def test_gtin_e_referencia_em_skus_diferentes_bloqueiam_ajuste(self):
+        self.item.update(code='12345678', name='Produto - 12345678')
+        self.order['items'].append(dict(self.row, sku='000002', reference='12345678', gtin=''))
+        rows, actions, _, _ = self.evaluate()
+        self.assertEqual(rows[0][3], ['000001', '000002'])
+        self.assertFalse(actions)
+        self.assertIn('Verificar SKU', self.summary())
+
+    def test_capacidade_divergente_com_modelo_igual(self):
+        self.item.update(code='AB2450', gtin='', name='TABLET AB2450 128GB')
+        self.row.update(reference='AB2450', gtin='', name='TABLET AB2450 256 GB')
+        self.assertFalse(self.evaluate()[1])
+        self.assertIn('capacidade', self.summary())
+
     def test_referencia_exata_quando_gtin_do_pedido_esta_ilegivel(self):
         self.item.update(code='12345678', name='Adaptador USB - 12345678', qty=Decimal(13))
         self.row.update(reference='12345678', gtin='1234567890123', qty='12')
@@ -715,7 +786,7 @@ class EstabelecimentoTests(unittest.TestCase):
         item.update(qty=Decimal(7), unit='UN')
         self.invoice['items'].extend([dict(item, line='2', qty=Decimal(2), unit='UND'),
                                      dict(item, line='3', qty=Decimal(1), unit='CX')])
-        self.order['items'][0].update(gtin=GTIN, qty='10', unit='UND')
+        self.order['items'][0].update(gtin=GTIN, name='Cabo óptico 6F', qty='10', unit='UND')
         rendered = self.display()
         self.assertIn('Quantidades · NF-e 9 UN · pedido 10 UND', rendered)
         self.assertIn('Conferir unidade · NF-e 1 CX · pedido 10 UND', rendered)
@@ -731,7 +802,7 @@ class EstabelecimentoTests(unittest.TestCase):
         self.assertNotIn('Item não localizado', rendered)
 
     def test_pedidos_de_outro_estabelecimento_com_mesmo_gtin_sao_alternativas(self):
-        self.order['items'][0]['gtin'] = GTIN
+        self.order['items'][0].update(gtin=GTIN, name='Cabo óptico 6F')
         self.source['related_orders'].append(dict(self.order, id='200'))
         rendered = self.display()
         self.assertIn('Pedidos candidatos: 100, 200.', rendered)
@@ -739,8 +810,28 @@ class EstabelecimentoTests(unittest.TestCase):
         self.assertNotIn('Quantidades ·', rendered)
         self.assertNotIn('Ajustar quantidade', rendered)
 
+    def test_mesmo_gtin_em_dois_skus_de_um_pedido_pede_revisao(self):
+        first = self.order['items'][0]
+        first.update(gtin=GTIN, name='Cabo óptico 6F', qty='100', unit='MT')
+        self.order['items'].append(dict(first, sku='000008'))
+        self.order['items'].append(dict(first, sku='000009', gtin=OTHER_GTIN))
+        self.invoice['items'].append(dict(self.invoice['items'][0], line='2', gtin=OTHER_GTIN, qty=Decimal(100)))
+        rendered = self.display()
+        self.assertIn('Verificar SKU', rendered)
+        self.assertIn('000007 e 000008', rendered)
+        self.assertIn('Conferir CNPJ', rendered)
+        self.assertIn('SKU 000009', rendered)
+        self.assertEqual(rendered.count('180 MT'), 1)
+        self.assertFalse(evaluate(self.invoice, self.source)[1])
+
+    def test_outro_estabelecimento_nao_vincula_modelo_de_equipamento_ao_acessorio(self):
+        self.invoice['items'][0].update(code='AB2450', gtin='', name='IMPRESSORA LASER AB2450')
+        self.order['items'][0].update(reference='AB2450', name='Toner compatível com AB2450')
+        self.assertNotIn('Referência em comum', self.display())
+        self.assertIn('Verificar SKU', self.display())
+
     def test_parada_com_f7_ilegivel_preserva_candidato_e_bloqueia_ajustes(self):
-        self.order['items'][0].update(gtin=GTIN, qty='180', unit='MT')
+        self.order['items'][0].update(gtin=GTIN, name='Cabo óptico 6F', qty='180', unit='MT')
         unreadable = dict(self.order, id='200', items=[], items_error='SKU ilegível', priority_unreadable=True)
         self.source = order_source(self.invoice, [self.order, unreadable], '')
         self.assertFalse(self.source['complete'])

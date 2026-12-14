@@ -9,7 +9,7 @@ from subprocess import check_output, run
 from tempfile import TemporaryDirectory
 from zipfile import ZipFile
 
-from atualizar_conferencia import MANIFESTO
+from atualizar_conferencia import MANIFESTO, versao_completa
 
 
 PROJETO = Path(__file__).resolve().parent
@@ -86,6 +86,8 @@ def publicar(destino):
     pasta.parent.mkdir(parents=True, exist_ok=True)
     if not pasta.exists():
         montar_versao(pasta, commit)
+    if not (pasta / MANIFESTO).is_file() or not versao_completa(pasta):
+        raise ValueError('A versão preparada está incompleta. A versão ativa foi preservada.')
 
     with TemporaryDirectory(dir=destino) as temp:
         temporaria = Path(temp)
