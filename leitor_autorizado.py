@@ -15,6 +15,12 @@ import consultar_intersig as reader
 
 def confirmar_vendas(pid):
     kernel = c.windll.kernel32
+    kernel.ProcessIdToSessionId.argtypes = (w.DWORD, c.POINTER(w.DWORD))
+    current, target = w.DWORD(), w.DWORD()
+    if (not kernel.ProcessIdToSessionId(os.getpid(), c.byref(current))
+            or not kernel.ProcessIdToSessionId(pid, c.byref(target))
+            or current.value != target.value):
+        return False
     kernel.OpenProcess.argtypes = (w.DWORD, w.BOOL, w.DWORD)
     kernel.OpenProcess.restype = w.HANDLE
     kernel.CloseHandle.argtypes = (w.HANDLE,)

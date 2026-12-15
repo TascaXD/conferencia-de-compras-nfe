@@ -18,7 +18,7 @@ PUBLICACAO = PROJETO.parent / 'ConferenciaCompras-Atualizacoes'
 BASE_PORTATIL = PROJETO.parent / 'Conferencia-de-Compras-cf42484.zip'
 INSTALACAO_REMOTA = ('Atualizar e Abrir.cmd', 'atualizar_conferencia.py')
 CODIGO = (
-    'interface_compras.py', 'syma-logo.webp', 'identidade_produto.py',
+    'interface_compras.py', 'syma-logo.webp', 'identidade_produto.py', 'LEIA-ME.txt',
     'autorizacao_leitor.py', 'canal_leitor.py', 'conferencia.py', 'consultar_intersig.py',
     'importar_pedidos.py', 'Instalar Leitor.ps1', 'leitor_autorizado.py', 'origem_intersig.py', 'preparar_leitor.py',
     'sessao_intersig.py', 'verificar_conferencia.py', 'bibliotecas', *INSTALACAO_REMOTA,
@@ -68,6 +68,9 @@ def montar_versao(pasta, commit):
         instalador.write_text(original.replace(procurar, portatil), encoding='utf-8-sig')
         run([str(app / 'python' / 'python.exe'), '-B', '-X', 'utf8', 'verificar_conferencia.py'],
             cwd=app, check=True)
+        for nome in ('ESTADO_E_PROXIMOS_PASSOS.md', 'ler-grade.ps1', 'sondar_intersig_segundo_plano.py',
+                     'Verificar Conferencia.cmd', 'verificar_conferencia.py'):
+            (app / nome).unlink(missing_ok=True)
         hashes = mapa_sha256(app)
         (app / HASHES).write_text(json.dumps(hashes, sort_keys=True), encoding='utf-8')
         sizes = {nome: (app / nome).stat().st_size for nome in (*hashes, HASHES)}

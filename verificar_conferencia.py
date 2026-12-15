@@ -131,6 +131,7 @@ class PrioridadeDePedidosTests(unittest.TestCase):
         with (patch.object(reader, 'ready_menu', return_value=1),
               patch.object(reader, 'forms', return_value=[2]),
               patch.object(reader, 'choose_radio') as radio,
+              patch.object(reader, 'ensure_all_branches'),
               patch.object(reader, 'children', side_effect=[[3], [4]]),
               patch.object(reader, 'rect', return_value=bounds),
               patch.object(reader.u, 'IsWindowEnabled', return_value=True),
@@ -179,7 +180,75 @@ class PrioridadeDePedidosTests(unittest.TestCase):
             self.assertEqual(cells.call_args.args[-1], [0, 1, 4])
 
 
+class FiltroEmpresaTests(unittest.TestCase):
+    def test_todas_ja_selecionado_preserva_controles(self):
+        import consultar_intersig as reader
+
+        with (patch.object(reader, 'capture'), patch.object(reader, 'words'),
+              patch.object(reader, 'lines', return_value=[['Pedidos', 'TODAS']]),
+              patch.object(reader, 'children') as children):
+            reader.ensure_all_branches(1, 2)
+            children.assert_not_called()
+
+    def test_seleciona_todas_e_espera_grade_estavel(self):
+        import consultar_intersig as reader
+
+        options = ['01 / MATRIZ', '02 / CORPORATIVO', '03 / FILIAL SC', 'TODAS']
+        for initial in options[:3]:
+            with self.subTest(initial=initial):
+                with (patch.object(reader, 'capture', side_effect=lambda handle:
+                                   Image.new('RGB', (1, 1), next(colors)) if handle == 2 else None),
+                      patch.object(reader, 'words'),
+                      patch.object(reader, 'lines', side_effect=[
+                          [['Pedidos', initial]], [['Pedidos', initial]],
+                          *([['Pedidos', 'TODAS']] for _ in range(3))]),
+                      patch.object(reader, 'children', return_value=[30, 31]),
+                      patch.object(reader.u, 'IsWindowEnabled', return_value=True),
+                      patch.object(reader.u, 'SendMessageW', return_value=3),
+                      patch.object(reader, 'combo_options', side_effect=lambda h:
+                                   options if h == 30 else ['TODAS', 'Ativos']),
+                      patch.object(reader, 'select_combo', return_value=True) as select,
+                      patch.object(reader.time, 'sleep')):
+                    colors = iter(('red', 'white', 'white'))
+                    reader.ensure_all_branches(1, 2)
+                    select.assert_called_once_with(30, 'TODAS')
+
+    def test_filtro_antigo_ou_recusado_interrompe(self):
+        import consultar_intersig as reader
+
+        for accepted in (True, False):
+            with (patch.object(reader, 'capture'), patch.object(reader, 'words'),
+                  patch.object(reader, 'lines', return_value=[['Pedidos', 'MATRIZ']]),
+                  patch.object(reader, 'children', return_value=[30]),
+                  patch.object(reader.u, 'IsWindowEnabled', return_value=True),
+                  patch.object(reader.u, 'SendMessageW', return_value=1),
+                  patch.object(reader, 'combo_options', return_value=['MATRIZ', 'TODAS']),
+                  patch.object(reader, 'select_combo', return_value=accepted),
+                  patch.object(reader.time, 'sleep')):
+                with self.assertRaisesRegex(ConsultaIncompleta, 'Selecione TODAS'):
+                    reader.ensure_all_branches(1, 2)
+
+
 class AtualizacaoRemotaTests(unittest.TestCase):
+    def test_origem_configuravel_isola_canais_e_preserva_legado(self):
+        from atualizar_conferencia import ORIGEM, cache_da_origem, origem_configurada
+
+        with TemporaryDirectory() as temp:
+            install = Path(temp)
+            self.assertEqual(origem_configurada(install), ORIGEM)
+            legacy_cache = cache_da_origem(install, ORIGEM)
+            config = install / 'origem_atualizacao.txt'
+            config.write_text('', encoding='utf-8')
+            self.assertIsNone(origem_configurada(install))
+            origin = install / 'empresa'
+            config.write_text(str(origin), encoding='utf-8-sig')
+            self.assertEqual(origem_configurada(install), origin)
+            self.assertNotEqual(cache_da_origem(install, origin), legacy_cache)
+            self.assertNotEqual(cache_da_origem(install, origin), cache_da_origem(install, install / 'outro'))
+            config.write_text('pasta-relativa', encoding='utf-8')
+            with self.assertRaisesRegex(ValueError, 'caminho absoluto'):
+                origem_configurada(install)
+
     def test_integridade_da_versao_e_do_zip(self):
         with TemporaryDirectory() as temp:
             raiz = Path(temp)
@@ -352,6 +421,30 @@ class OrigemIntersigTests(unittest.TestCase):
             selecionar_vendas(janelas, lambda: [])
         self.assertEqual(selecionar_vendas(janelas, lambda: [123]), 123)
 
+    def test_leitor_protegido_rejeita_pid_de_outra_sessao(self):
+        import ctypes as ctypes
+        import leitor_autorizado as reader
+
+        def session(pid, output):
+            ctypes.cast(output, ctypes.POINTER(reader.w.DWORD)).contents.value = 2 if pid == 123 else 1
+            return 1
+
+        with (patch.object(reader.c.windll.kernel32, 'ProcessIdToSessionId') as identify,
+              patch.object(reader.c.windll.kernel32, 'OpenProcess') as open_process):
+            identify.side_effect = session
+            self.assertFalse(reader.confirmar_vendas(123))
+            open_process.assert_not_called()
+
+    def test_leitor_ausente_ou_desatualizado_pede_instalacao(self):
+        import autorizacao_leitor as reader
+
+        with patch.object(reader, 'leitor_instalado', side_effect=ValueError('precisa ser instalado')):
+            with self.assertRaisesRegex(ValueError, 'instalado'):
+                reader.consulta_autorizada({}, None)
+        with patch.object(reader, 'leitor_instalado', return_value=(Path('.'), reader.VERSAO_LEITOR - 1)):
+            with self.assertRaisesRegex(ValueError, 'Instalar Leitor'):
+                reader.consulta_autorizada({}, None)
+
     def test_vendas_fechado_ou_com_duas_instancias(self):
         with self.assertRaisesRegex(ValueError, 'fechado nesta sessão'):
             selecionar_vendas([], lambda: [])
@@ -362,14 +455,14 @@ class OrigemIntersigTests(unittest.TestCase):
 class ConferenciaTests(unittest.TestCase):
     def setUp(self):
         self.invoice = {
-            'key': 'teste', 'number': '1', 'cnpj': '00000000000001', 'recipient': 'filial',
+            'key': 'teste', 'number': '1', 'cnpj': '00000000000001', 'recipient': '04912543000306',
             'items': [dict(line='1', code='REF', name='Produto de teste', gtin=GTIN,
                            qty=Decimal(7), unit='UN', order='')],
         }
         self.row = dict(sku='000001', name='Produto de teste', gtin=GTIN, qty='10', unit='UN')
-        self.order = dict(id='10', branch='Filial', items=[self.row])
+        self.order = dict(id='10', branch='FILIAL SC', items=[self.row])
         self.source = dict(invoice_key='teste', supplier_cnpj=self.invoice['cnpj'], complete=True,
-                           branches={'filial': 'Filial'}, orders=[self.order])
+                           branches={}, orders=[self.order])
 
     @property
     def item(self):
@@ -385,21 +478,21 @@ class ConferenciaTests(unittest.TestCase):
         return '\\n'.join(line for _, line in summary_report(self.invoice, self.source))
 
     def test_resumo_mostra_so_pedido_com_itens_da_nota(self):
-        self.source['orders'].append(dict(id='20', branch='Filial', items=[
+        self.source['orders'].append(dict(id='20', branch='FILIAL SC', items=[
             dict(sku='000002', name='Outro produto', gtin=OTHER_GTIN, qty='3', unit='UN')]))
         self.order['branch'] = 'Matriz'
         self.item['qty'] = Decimal(12)
         rendered = self.summary()
         self.assertIn('Pedido 10', rendered)
         self.assertNotIn('Pedido 20', rendered)
-        self.assertIn('Ajustar filial · Matriz → Filial', rendered)
+        self.assertIn('Ajustar empresa · Matriz → FILIAL SC', rendered)
         self.assertIn('SKU 000001 de 10 para 12 UN', rendered)
 
     def test_filial_ilegivel_pede_conferencia_sem_indicar_ajuste(self):
         self.order['branch'] = 'FIUAL SC'
         rendered = self.summary()
         self.assertIn('Conferir filial', rendered)
-        self.assertNotIn('Ajustar filial', rendered)
+        self.assertNotIn('Ajustar empresa', rendered)
         self.assertNotIn('FIUAL SC', rendered)
 
     def test_resumo_separa_saldo_em_aberto_e_quantidade_correta(self):
@@ -510,7 +603,7 @@ class ConferenciaTests(unittest.TestCase):
 
     def test_mesmo_sku_em_pedidos_distintos(self):
         self.item['order'] = '20'
-        self.source['orders'].append(dict(id='20', branch='Filial', items=[self.row.copy()]))
+        self.source['orders'].append(dict(id='20', branch='FILIAL SC', items=[self.row.copy()]))
         self.assertEqual(self.evaluate()[0][0][2], 'Verificar pedido')
         self.assertIn('SKUs que aparecem em mais de um pedido', self.summary())
         self.assertIn('Verificar pedido · SKU 000001 · Pedidos candidatos: 10, 20.', self.summary())
@@ -652,6 +745,63 @@ class ConferenciaTests(unittest.TestCase):
                 self.item.update(code='AB2450', name=fiscal, gtin='', qty=Decimal(10))
                 self.row.update(reference='AB2450', name=ordered, gtin='')
                 self.assertIn('Quantidades conferem', self.summary())
+
+    def test_tres_destinatarios_e_quatro_empresas_do_pedido(self):
+        companies = {'04912543000136': 'MATRIZ', '04912543000217': 'CORPORATIVO',
+                     '04912543000306': 'FILIAL SC'}
+        for identity, destination in companies.items():
+            for branch in (*companies.values(), 'TODAS'):
+                with self.subTest(destination=destination, branch=branch):
+                    self.invoice['recipient'] = identity
+                    self.order['branch'] = branch
+                    self.item['qty'] = Decimal(12)
+                    rendered = self.summary()
+                    self.assertIn(f'NF-e 1 · {destination}', rendered)
+                    self.assertIn(f'Pedido 10 · {branch}', rendered)
+                    self.assertIn('Ajustar quantidade · SKU 000001', rendered)
+                    if branch in (destination, 'TODAS'):
+                        self.assertNotIn('Ajustar empresa', rendered)
+                    else:
+                        self.assertIn(f'Ajustar empresa · {branch} → {destination}', rendered)
+
+    def test_troca_de_xml_entre_empresas_na_mesma_execucao(self):
+        from conferencia import App
+        from unittest.mock import Mock
+
+        app = App.__new__(App)
+        app.cancel = None
+        app.query_orders = Mock()
+        app.show = Mock()
+        app.resume_button = Mock()
+        with TemporaryDirectory() as temp:
+            xml = Path(temp) / 'nfe.xml'
+            for recipient in ('04912543000136', '04912543000217', '04912543000306', ''):
+                xml.write_text(f'<infNFe><ide><nNF>1</nNF></ide>'
+                               f'<emit><CNPJ>12345678000111</CNPJ></emit>'
+                               f'<dest><CNPJ>{recipient}</CNPJ></dest>'
+                               '<det nItem="1"><prod><cProd>A</cProd><xProd>Teste</xProd>'
+                               '<qCom>1</qCom><uCom>UN</uCom></prod></det></infNFe>', encoding='utf-8')
+                app.start(xml)
+                self.assertEqual(app.loaded['recipient'], recipient)
+                self.assertEqual(app.loaded['cnpj'], '12345678000111')
+        self.assertEqual(app.query_orders.call_count, 3)
+        app.show.assert_called_once()
+        self.assertIn('não reconhecido', app.show.call_args.args[0][-1][1])
+
+    def test_destinatario_ausente_invalido_ou_desconhecido(self):
+        for identity in ('', '04912543', '04.912.543/0001-35', '00000000000001'):
+            with self.subTest(identity=identity):
+                self.invoice['recipient'] = identity
+                self.item['qty'] = Decimal(12)
+                self.order['branch'] = 'MATRIZ'
+                self.assertFalse(self.evaluate()[1])
+                self.assertIn('Destinatário da NF-e não reconhecido', self.summary())
+                self.assertNotRegex(self.summary(), 'Ajustar quantidade|Deixar em aberto|Quantidades conferem|Ajustar empresa')
+
+    def test_mesmo_sku_em_empresas_distintas_permanece_pendente(self):
+        self.source['orders'].append(dict(self.order, id='20', branch='MATRIZ'))
+        self.assertIn('10, 20', self.summary())
+        self.assertNotIn('Ajustar quantidade', self.summary())
 
     def test_matriz_de_embalagens(self):
         formats = ('CX/{}', 'CX/{}UN', 'CX/{} UN', 'CX C/{}', 'CX COM {} UN',
@@ -959,7 +1109,7 @@ class ConferenciaTests(unittest.TestCase):
 
     def test_resumo_mostra_detalhes_dos_skus_com_a_mesma_referencia(self):
         self.row.update(reference='12345678', gtin='', name='Adaptador A')
-        self.source['orders'].append(dict(id='20', branch='Filial', items=[
+        self.source['orders'].append(dict(id='20', branch='FILIAL SC', items=[
             dict(self.row, sku='000002', name='Adaptador B')]))
         self.item.update(code='12345678', name='Adaptador - 12345678', gtin='')
         for rendered in (self.summary(), self.display()):
@@ -980,7 +1130,7 @@ class EstabelecimentoTests(unittest.TestCase):
     def setUp(self):
         self.invoice = {
             'key': 'teste', 'number': '1', 'supplier': 'Fornecedor de teste',
-            'cnpj': '12345678000111', 'recipient': 'filial',
+            'cnpj': '12345678000111', 'recipient': '04912543000306',
             'items': [dict(line='1', code='COD', name='11111111 Cabo óptico 6F',
                            gtin=GTIN, qty=Decimal(180), unit='MT', order='')],
         }
@@ -988,7 +1138,7 @@ class EstabelecimentoTests(unittest.TestCase):
             dict(sku='000007', barcode='000007', reference='22222222', name='Cabo óptico 24F',
                  qty='15', unit='UND', gtin='')])
         self.source = dict(invoice_key='teste', supplier_cnpj='', orders=[],
-                           related_orders=[self.order], complete=True, branches={'filial': 'Matriz'})
+                           related_orders=[self.order], complete=True, branches={})
 
     def display(self):
         return chr(10).join(line for _, line in summary_report(self.invoice, self.source))
@@ -1017,7 +1167,7 @@ class EstabelecimentoTests(unittest.TestCase):
 
     def test_pedido_de_outro_estabelecimento_some_se_o_item_ja_tem_pedido(self):
         self.source['supplier_cnpj'] = self.invoice['cnpj']
-        confirmed = dict(self.order, id='200', supplier_cnpj=self.invoice['cnpj'],
+        confirmed = dict(self.order, id='200', branch='FILIAL SC', supplier_cnpj=self.invoice['cnpj'],
                          items=[dict(sku='000010', name='Cabo óptico 6F', qty='180', unit='MT', gtin=GTIN)])
         self.source['orders'].append(confirmed)
         rendered = self.display()

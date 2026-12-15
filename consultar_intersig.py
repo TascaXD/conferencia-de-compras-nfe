@@ -26,6 +26,7 @@ import time
 from decimal import Decimal
 from xml.etree import ElementTree as ET
 from PIL import Image
+from importar_pedidos import DESTINATION_BRANCHES, destination_branch
 
 class ConsultaIncompleta(Exception):
     pass
@@ -391,17 +392,6 @@ def check_catalog(main, invoice, orders):
     matched={g for g,n in counts.items() if g and n==1}
     pending=[d for d in invoice.findall('{*}det') if (d.findtext('{*}prod/{*}cEAN') or '').lstrip('0') not in matched]
     if not pending:return [],[],[]
-    def opts(h):
-        values=[]
-        for i in range(min(2000,u.SendMessageW(h,326,0,0))):
-            b=c.create_unicode_buffer(2048)
-            u.SendMessageW(h,328,i,b)
-            values.append(b.value)
-        return values
-    def select(h,value):
-        i=opts(h).index(value)
-        u.SendMessageW(h,334,i,0)
-        u.SendMessageW(u.GetParent(h),273,(1<<16)|(u.GetDlgCtrlID(h)&65535),h)
     existing=forms('TForm_Produtos')
     if existing:form=existing[0]
     else:
@@ -427,10 +417,10 @@ def check_catalog(main, invoice, orders):
     u.SendMessageW(u.GetParent(form),0x222,form,0)
     time.sleep(.3)
     combos=children(form,'TComboBox')
-    field=next(h for h in combos if 'NÚMERO GTIN' in opts(h))
-    mode=next(h for h in combos if 'CONTENDO...' in opts(h))
+    field=next(h for h in combos if 'NÚMERO GTIN' in combo_options(h))
+    mode=next(h for h in combos if 'CONTENDO...' in combo_options(h))
     for h in combos:
-        if '(TODOS)' in opts(h):select(h,'(TODOS)')
+        if '(TODOS)' in combo_options(h):select_combo(h,'(TODOS)')
     for h in children(form,'TCheckBox'):
         if 'inativos' in info(h)[1].lower() and not u.SendMessageW(h,240,0,0):
             u.SendMessageW(h,245,0,0)
@@ -444,7 +434,7 @@ def check_catalog(main, invoice, orders):
         for row in order['items']:
             if codes[str(row['gtin']).lstrip('0')]<2:
                 continue
-            select(field,'CÓDIGO');select(mode,'IGUAL A...')
+            select_combo(field,'CÓDIGO');select_combo(mode,'IGUAL A...')
             u.SendMessageW(edit,12,0,row['sku'])
             u.PostMessageW(edit,256,13,0);u.PostMessageW(edit,258,13,0);u.PostMessageW(edit,257,13,0)
             time.sleep(.5)
@@ -474,7 +464,7 @@ def check_catalog(main, invoice, orders):
                   ('DESCRIÇÃO',' '.join(terms[:4])),('DESCRIÇÃO',' '.join(terms[:2]))]
         for fieldname,term in dict.fromkeys(requests):
             if not term:continue
-            select(field,fieldname);select(mode,'CONTENDO...' if fieldname=='DESCRIÇÃO' else 'IGUAL A...')
+            select_combo(field,fieldname);select_combo(mode,'CONTENDO...' if fieldname=='DESCRIÇÃO' else 'IGUAL A...')
             u.SendMessageW(edit,12,0,term)
             u.PostMessageW(edit,256,13,0);u.PostMessageW(edit,258,13,0);u.PostMessageW(edit,257,13,0)
             time.sleep(.5)
@@ -585,8 +575,76 @@ def choose_radio(form, label):
             raise ConsultaIncompleta(f'O Intersig não confirmou o filtro {label}.')
 
 
+def combo_options(handle):
+    values = []
+    for index in range(min(2000, u.SendMessageW(handle, 0x0146, 0, 0))):
+        length = u.SendMessageW(handle, 0x0149, index, 0)
+        if not 0 <= length <= 2048:
+            return []
+        buffer = c.create_unicode_buffer(length + 1)
+        if u.SendMessageW(handle, 0x0148, index, buffer) < 0:
+            return []
+        values.append(buffer.value)
+    return values
+
+
+def select_combo(handle, value):
+    options = combo_options(handle)
+    if value not in options:
+        return False
+    index = options.index(value)
+    if u.SendMessageW(handle, 0x014E, index, 0) != index:
+        return False
+    control_id = u.GetDlgCtrlID(handle) & 0xffff
+    u.SendMessageW(u.GetParent(handle), 0x0111, (1 << 16) | control_id, handle)
+    return True
+
+
+ALL_BRANCHES_ERROR = ('Não foi possível selecionar todas as empresas na consulta de pedidos. '
+                      'Selecione TODAS no INTERSIG e clique em Continuar.')
+
+
+def pedidos_todas(snapshot):
+    return any(re.search(r'\bPEDIDOS TODAS\b', clean(' '.join(row))) for row in snapshot)
+
+
+def branch_option(label):
+    return re.sub(r'^\d+\s+', '', clean(label))
+
+
+def ensure_all_branches(form, grid):
+    if pedidos_todas(lines(words(capture(form)))):
+        return
+    candidates = []
+    for handle in children(form, 'TComboBox'):
+        if not u.IsWindowEnabled(handle):
+            continue
+        options = combo_options(handle)
+        labels = [branch_option(value) for value in options]
+        if labels.count('TODAS') == 1 and set(labels) & set(DESTINATION_BRANCHES.values()):
+            candidates.append((handle, options[labels.index('TODAS')]))
+    handle, target = one(candidates, ALL_BRANCHES_ERROR)
+    if not select_combo(handle, target):
+        raise ConsultaIncompleta(ALL_BRANCHES_ERROR)
+    # Confirma a troca sem exigir que a lista sem filtro caiba em uma página.
+    previous = None
+    for _ in range(10):
+        time.sleep(.30)
+        options = combo_options(handle)
+        index = u.SendMessageW(handle, 0x0147, 0, 0)
+        selected = 0 <= index < len(options) and options[index] == target
+        if not selected or not pedidos_todas(lines(words(capture(form)))):
+            previous = None
+            continue
+        grid_state = capture(grid).tobytes()
+        if grid_state == previous:
+            return
+        previous = grid_state
+    raise ConsultaIncompleta(ALL_BRANCHES_ERROR)
+
+
 def total_da_lista(snapshot):
-    if not any(re.search(r'\bPEDIDOS TODAS\b', clean(' '.join(row))) for row in snapshot):
+    if not pedidos_todas(snapshot):
         return None
     for row in snapshot:
         footer = ' '.join(row)
@@ -600,8 +658,7 @@ def total_da_lista(snapshot):
     return None
 
 
-DESTINATION_BRANCHES = {'04912543000306': 'FILIAL SC'}
-KNOWN_BRANCHES = set(DESTINATION_BRANCHES.values()) | {'MATRIZ', 'CORPORATIVO', 'TODAS'}
+KNOWN_BRANCHES = set(DESTINATION_BRANCHES.values()) | {'TODAS'}
 ORDER_TOTAL_HEADERS = {'TOTAL GERAL', 'VALOR TOTAL', 'VLR TOTAL', 'TOTAL DO PEDIDO'}
 
 
@@ -618,7 +675,7 @@ def order_total(value):
 
 
 def prioritize_orders(entries, invoice):
-    destination = DESTINATION_BRANCHES.get(invoice.get('recipient'))
+    destination = destination_branch(invoice.get('recipient'))
     raw_total = invoice.get('total', '')
     target = Decimal(raw_total) if isinstance(raw_total, str) and re.fullmatch(
         r'[0-9]{1,15}(?:\.[0-9]{1,2})?', raw_total) else None
@@ -831,6 +888,7 @@ def query_invoice(invoice):
     edit = one([h for width, h in widths if width == largest],
                'O campo de busca do fornecedor não foi identificado.')
     grid = one(children(form, 'TDBGrid'), 'A grade de pedidos não foi identificada.')
+    ensure_all_branches(form, grid)
     found_orders = {}
     search_error = ''
     for mode in ('Razão Social', 'Fantasia'):
@@ -873,7 +931,7 @@ def read_invoice_orders(invoice, entries, main, edit, grid, search):
     from importar_pedidos import supplier_relationship
 
     captured = []
-    destination = DESTINATION_BRANCHES.get(invoice.get('recipient'))
+    destination = destination_branch(invoice.get('recipient'))
     can_stop_after_priority = bool(destination)
     for index, number, branch, _ in prioritize_orders(entries, invoice):
         if control_text(edit) != search or not u.IsWindowEnabled(main):

@@ -138,3 +138,9 @@ Leitor protegido v21. A conferência usa o tipo de embalagem e o fator declarado
 ### Sexta auditoria
 
 Leitor v22. A matriz de embalagens cobre 1.152 combinações. A comparação entre itens da NF-e usa representantes de descrições repetidas, considera variantes mesmo entre caixas e avulsos e preserva todas as linhas na soma. Cor e conexão após PARA podem exigir revisão. Medidas de velocidade, potência aparente e contagens ficam fora dos modelos.
+
+### Distribuição para as três empresas
+
+O destinatário da NF-e determina MATRIZ, CORPORATIVO ou FILIAL SC pelo CNPJ completo. XML de destinatário desconhecido fica pendente sem consulta pelo botão principal. O leitor v23 tenta selecionar TODAS antes da pesquisa, confirma a grade e restringe o processo protegido à sessão do Windows. O caminho aceito pelo leitor protegido é C:\Intersig\VENDAS.exe, sujeito a verificação no TS da Matriz.
+
+O ZIP inclui o LEIA-ME para a equipe e abre diretamente pelo lançador local. O atualizador aceita origem_atualizacao.txt ao lado do lançador, com caminho absoluto para a pasta de publicação autorizada, e mantém o cache de cada origem no perfil do Windows. A instalação do notebook mantém sua origem anterior. A pasta autorizada da Matriz e o teste ao vivo no TS seguem pendentes.

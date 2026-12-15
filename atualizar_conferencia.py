@@ -1,5 +1,5 @@
 """Baixa uma versão publicada e abre o conferidor a partir do disco local."""
-from hashlib import file_digest
+from hashlib import file_digest, sha256
 import json
 import zlib
 import os
@@ -151,9 +151,36 @@ def escolher_versao(origem, cache, copia_inicial):
     raise ValueError(f'Nenhuma cópia local pôde ser aberta. {motivo}')
 
 
+def origem_configurada(instalacao):
+    config = instalacao / 'origem_atualizacao.txt'
+    try:
+        value = config.read_text(encoding='utf-8-sig').strip()
+    except FileNotFoundError:
+        return ORIGEM
+    if not value:
+        return None
+    origin = Path(value)
+    if not origin.is_absolute():
+        raise ValueError('Informe um caminho absoluto em origem_atualizacao.txt.')
+    return origin
+
+
+def cache_da_origem(base, origem):
+    if origem == ORIGEM:
+        return base / 'versoes'
+    channel = sha256(os.path.normcase(str(origem)).encode('utf-8')).hexdigest()[:24]
+    return base / 'canais' / channel
+
+
 def main():
-    pasta = Path(os.environ['LOCALAPPDATA']) / 'ConferenciaCompras' / 'versoes'
-    versao, motivo = escolher_versao(ORIGEM, pasta, COPIA_INICIAL)
+    base = Path(os.environ['LOCALAPPDATA']) / 'ConferenciaCompras'
+    origem = origem_configurada(COPIA_INICIAL)
+    if origem is None:
+        if not versao_completa(COPIA_INICIAL, inicial_legada=True):
+            raise ValueError('A instalação local está incompleta.')
+        versao, motivo = COPIA_INICIAL, None
+    else:
+        versao, motivo = escolher_versao(origem, cache_da_origem(base, origem), COPIA_INICIAL)
     if motivo:
         import ctypes
 

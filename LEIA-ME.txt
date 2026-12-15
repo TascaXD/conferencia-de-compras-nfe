@@ -1,0 +1,30 @@
+CONFERÊNCIA DE COMPRAS
+
+1. Extraia o ZIP inteiro em uma pasta de trabalho autorizada no computador
+   ou no disco da sessão remota (TS). Mantenha os arquivos extraídos juntos.
+2. No TS, abra o Vendas e o Conferência na mesma sessão. No computador local,
+   abra os dois no Windows local. Entre no Vendas com seu usuário habitual.
+3. Abra Abrir Conferencia.cmd. O aplicativo já inclui o que precisa para rodar.
+4. Clique em Selecionar XML e escolha a NF-e. A empresa aparece junto ao
+   número da nota, conforme o CNPJ do destinatário.
+5. Compare o resultado com o pedido indicado. Quando houver divergência,
+   confira a empresa e os SKUs antes de tomar qualquer ação no Vendas.
+6. Se o app pedir para selecionar TODAS, abra Compra > Orçamentos/Pedidos,
+   marque Pedidos e selecione TODAS. Volte ao Conferência e clique em Continuar.
+7. Se o app pedir para atualizar o leitor devido às permissões do Vendas,
+   encaminhe Instalar Leitor.ps1 ao suporte que administra aquele computador
+   ou servidor.
+
+Atualizações para a equipe
+
+O ZIP funciona sozinho. Para ativar a atualização, o responsável pela instalação
+cria origem_atualizacao.txt ao lado de Atualizar e Abrir.cmd. O arquivo recebe
+uma única linha com o caminho absoluto da pasta de publicação autorizada.
+Essa pasta precisa conter atual.txt e a subpasta pacotes. A equipe precisa
+de leitura e somente os responsáveis pela publicação devem ter escrita nela.
+
+Depois disso, use Atualizar e Abrir.cmd. Se a origem falhar, o app tenta abrir a
+última cópia válida disponível para aquele usuário. Um arquivo de configuração
+vazio abre a cópia extraída. Sem o arquivo, o atualizador usa a origem anterior
+da instalação original. Para abrir diretamente a versão extraída, use
+Abrir Conferencia.cmd.

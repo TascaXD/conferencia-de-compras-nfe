@@ -10,7 +10,7 @@ from tkinter import filedialog, messagebox
 from typing import NamedTuple
 import unicodedata
 import xml.etree.ElementTree as ET
-from importar_pedidos import (cnpj, confirmed_description_reference, gtin,
+from importar_pedidos import (DESTINATION_BRANCHES, cnpj, confirmed_description_reference, destination_branch, gtin,
                              import_orders, supplier_relationship)
 
 
@@ -163,7 +163,24 @@ def evaluate(invoice, source, choices=None):
     return results, actions, observations, products
 
 
+def recipient_warning(invoice):
+    supplied = str(invoice.get('recipient') or '').strip()
+    if destination_branch(supplied):
+        return ''
+    warning = 'Destinatário da NF-e não reconhecido. Confira se selecionou o XML correto.'
+    return f'{warning} CNPJ informado no XML: {supplied}.' if supplied else warning + ' CNPJ ausente no XML.'
+
+
+def invoice_title(invoice):
+    title = f'NF-e {invoice["number"]}'
+    branch = destination_branch(invoice.get('recipient'))
+    return ('title', f'{title} · {branch}' if branch else title)
+
+
 def evaluate_with_differences(invoice, source, choices=None):
+    if warning := recipient_warning(invoice):
+        return ([(item, '', 'Destinatário não reconhecido', []) for item in invoice['items']],
+                [], [warning], {}, [])
     choices = choices or {}
     expected = source.get('invoice_key')
     if expected and expected != invoice['key']:
@@ -217,7 +234,7 @@ def evaluate_with_differences(invoice, source, choices=None):
                     compatibility_models[model].add(sku)
             for model in declared_product_models(row):
                 declared_models[model].add(sku)
-    destination = source.get('branches', {}).get(invoice['recipient'])
+    destination = destination_branch(invoice.get('recipient'))
     results, actions, observations, provisional = [], [], [], []
     holds = set()
     hold_all = False
@@ -375,8 +392,7 @@ def evaluate_with_differences(invoice, source, choices=None):
     elif unmatched:
         observations.append('Saldos suspensos. Há itens da NF-e sem pedido confirmado.')
     orders_with_quantities = {order_id for order_id, _ in applied}
-    known_branches = {text_key(branch) for branch in source.get('branches', {}).values()}
-    known_branches.update({'MATRIZ', 'CORPORATIVO', 'FILIAL SC', 'TODAS'})
+    known_branches = set(DESTINATION_BRANCHES.values()) | {'TODAS'}
     for order in orders:
         order_id = order['id']
         if order_id not in used:
@@ -408,6 +424,8 @@ def evaluate_with_differences(invoice, source, choices=None):
 
 
 def report(invoice, source, choices=None):
+    if warning := recipient_warning(invoice):
+        return [invoice_title(invoice), ('action', warning)]
     results, actions, notes, _, provisional = evaluate_with_differences(invoice, source, choices)
     if results and results[0][2] == 'Consulta incompleta':
         details = source.get('catalog_notes') or notes
@@ -454,7 +472,7 @@ def report(invoice, source, choices=None):
             conversion = conversion_note(item, sku)
             if conversion:
                 blocks.append(('note', conversion))
-        if not source.get('branches', {}).get(invoice['recipient']) and not any(
+        if not destination_branch(invoice.get('recipient')) and not any(
                 a[0]=='Verificar filial' and a[1]==number for a in actions):
             blocks.append(('action', 'Verificar filial · Confirme a empresa do pedido e o destinatário da NF-e.'))
         for action, target, sku, qty, detail in actions:
@@ -532,7 +550,7 @@ def provisional_note(difference):
 def order_action(action, order_rows):
     label, _, sku, qty, detail = action
     if not sku:
-        wording = 'Ajustar filial' if label == 'Corrigir filial' else label
+        wording = 'Ajustar empresa' if label == 'Corrigir filial' else label
         return f'{wording} · {detail}'
     number, unit = qty.split(' ', 1)
     amount = f'{short_quantity(number)} {unit}'
@@ -790,7 +808,9 @@ def related_order_blocks(invoice, source, assigned_lines=()):
 
 
 def summary_report(invoice, source):
-    title = ('title', f'NF-e {invoice["number"]}')
+    title = invoice_title(invoice)
+    if warning := recipient_warning(invoice):
+        return [title, ('action', warning)]
     results, actions, notes, _, provisional = evaluate_with_differences(invoice, source)
     assigned_lines = {item['line'] for item, _, _, _ in results if item.get('matched_order')}
     related, shown_lines, all_located = related_order_blocks(invoice, source, assigned_lines)
@@ -826,7 +846,10 @@ def summary_report(invoice, source):
         number = order['id']
         if number not in by_order:
             continue
-        blocks.append(('heading', f'Pedido {number}'))
+        branch = text_key(order.get('branch') or '')
+        if branch not in set(DESTINATION_BRANCHES.values()) | {'TODAS'}:
+            branch = 'empresa a conferir'
+        blocks.append(('heading', f'Pedido {number} · {branch}'))
         order_actions = [action for action in actions if action[1] == number]
         grouped = group_order_items(order['items'])
         order_rows = {row['sku']: row for row in grouped}
@@ -876,7 +899,7 @@ def failure_report(invoice, error):
         heading = 'Nenhum pedido encontrado para esta NF-e'
     else:
         heading = 'Conferência interrompida'
-    return [('title', f'NF-e {invoice["number"]}'), ('heading', heading), ('body', message)]
+    return [invoice_title(invoice), ('heading', heading), ('body', message)]
 
 
 def reader_request(pid, invoice):
@@ -893,6 +916,8 @@ def reader_request(pid, invoice):
 
 
 def live_source(invoice, cancel=None, on_progress=None):
+    if warning := recipient_warning(invoice):
+        raise ValueError(warning)
     import subprocess
     import sys
     import tempfile
@@ -972,6 +997,10 @@ class App:
 
     def resume(self):
         if self.loaded is not None and self.cancel is None:
+            if warning := recipient_warning(self.loaded):
+                self.show([invoice_title(self.loaded), ('action', warning)])
+                self.resume_button.state(['disabled'])
+                return
             self.query_orders(self.loaded)
 
     def query_orders(self, invoice):
@@ -985,7 +1014,7 @@ class App:
         self.button.state(['disabled'])
         self.resume_button.state(['disabled'])
         self.cancel_button.state(['!disabled'])
-        title = ('title', f'NF-e {invoice["number"]}')
+        title = invoice_title(invoice)
         self.show([title, ('body', f'Buscando pedidos de {invoice["supplier"]} no Intersig…')])
 
         def work():

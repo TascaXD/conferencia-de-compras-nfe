@@ -4,6 +4,17 @@ import re
 from decimal import Decimal
 
 
+DESTINATION_BRANCHES = {
+    '04912543000136': 'MATRIZ',
+    '04912543000217': 'CORPORATIVO',
+    '04912543000306': 'FILIAL SC',
+}
+
+
+def destination_branch(value):
+    return DESTINATION_BRANCHES.get(cnpj(value))
+
+
 def cnpj(value):
     text = re.sub(r'[./\s-]', '', str(value or ''))
     return text if re.fullmatch(r'[0-9]{14}', text) else ''
