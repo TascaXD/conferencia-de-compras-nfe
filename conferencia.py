@@ -3,6 +3,8 @@ import argparse
 from collections import Counter, defaultdict
 from decimal import Decimal, InvalidOperation
 import json
+import logging
+import os
 from pathlib import Path
 import re
 import tkinter as tk
@@ -19,6 +21,7 @@ from identidade_produto import (PACK_TOKEN, pack_sizes, pack_unit, declared_prod
                                  suffix_difference, without_compatibility)
 
 ROOT = Path(__file__).resolve().parent
+LOGGER = logging.getLogger('conferencia')
 SUPPLIER_PRODUCT_MODELS = {('09453343000186', 'FT0012GT'): 'FT0012'}
 ALIASES = {'CTRL': 'CONTROLE', 'C': 'COM', 'S': 'SEM', 'SWTCH': 'SWITCH'}
 VARIANTS = {'PRETO', 'BRANCO', 'VERDE', 'AZUL', 'VERMELHO', 'ROSA',
@@ -49,7 +52,8 @@ def read_invoice(path):
     protocol_status = (protocol.findtext('{*}cStat', default='') or '').strip() if protocol is not None else ''
     protocol_reason = (protocol.findtext('{*}xMotivo', default='') or '').strip() if protocol is not None else ''
     invoice = dict(key=info.get('Id', '').removeprefix('NFe'), number=value('{*}ide/{*}nNF'),
-                   supplier=value('{*}emit/{*}xNome'), cnpj=value('{*}emit/{*}CNPJ'),
+                   supplier=value('{*}emit/{*}xNome'), fantasy=value('{*}emit/{*}xFant').strip(),
+                   cnpj=value('{*}emit/{*}CNPJ'),
                    recipient=value('{*}dest/{*}CNPJ'),
                    total=value('{*}total/{*}ICMSTot/{*}vNF'),
                    purpose=value('{*}ide/{*}finNFe').strip(),
@@ -861,10 +865,12 @@ def summary_report(invoice, source):
     if not source['orders'] and not related:
         filters_text = (source.get('search_filters')
                         or 'aba Pedidos · empresa TODAS · busca por razão social/fantasia · período e status padrão da tela')
-        return [title] + warnings + [
-            ('heading', 'Nenhum pedido apareceu com os filtros usados'),
-            ('body', f'Filtros usados: {filters_text}. Isso não prova que o pedido não existe.'),
-        ]
+        LOGGER.info(
+            'Nenhum pedido encontrado (NF-e %s). Filtros usados: %s. '
+            'Isso não prova que o pedido não existe. No cadastro de produtos, use F7 e consulte Comprado (Pedidos de Compra).',
+            invoice.get('number') or '?', filters_text,
+        )
+        return [title] + warnings + [('heading', 'Nenhum pedido encontrado para este fornecedor.')]
     if not source['orders']:
         results = [(item, '', 'Item não localizado nos pedidos consultados', ()) for item in invoice['items']]
 
@@ -883,7 +889,8 @@ def summary_report(invoice, source):
         else:
             blocks.append(('heading', 'Nenhum pedido com itens da NF-e foi identificado'))
         if source.get('search_filters'):
-            blocks.append(('note', f'Filtros usados: {source["search_filters"]}.'))
+            LOGGER.info('Nenhum pedido com itens da NF-e %s identificado. Filtros usados: %s.',
+                        invoice.get('number') or '?', source['search_filters'])
 
     for order in source['orders']:
         number = order['id']
@@ -939,19 +946,17 @@ def failure_report(invoice, error):
     blocks = [invoice_title(invoice)] + invoice_warnings(invoice)
     if isinstance(error, ValueError) and message.startswith((
             'Nenhum pedido apareceu com os filtros usados', 'Nenhum pedido apareceu em Pedidos',
-            'Os pedidos encontrados pelo nome têm CNPJ diferente', 'Nenhum pedido do fornecedor foi confirmado')):
-        blocks.extend([('heading', 'Nenhum pedido apareceu com os filtros usados'), ('body', message)])
-        if 'Isso não prova que o pedido não existe' not in message:
-            blocks.append(('note', 'Isso não prova que o pedido não existe. Confira os filtros de empresa, '
-                                   'período, status e nome do fornecedor no Intersig.'))
-        return blocks
+            'Nenhum pedido encontrado', 'Os pedidos encontrados pelo nome têm CNPJ diferente',
+            'Nenhum pedido do fornecedor foi confirmado')):
+        LOGGER.info('Nenhum pedido encontrado (NF-e %s). Detalhe: %s', invoice.get('number') or '?', message)
+        return blocks + [('heading', 'Nenhum pedido encontrado para este fornecedor.')]
     return blocks + [('heading', 'Conferência interrompida'), ('body', message)]
 
 
 def reader_request(pid, invoice):
     from canal_leitor import limite_solicitacao
 
-    data = {key: invoice.get(key, '') for key in ('key', 'supplier', 'cnpj', 'recipient', 'total')}
+    data = {key: invoice.get(key, '') for key in ('key', 'supplier', 'fantasy', 'cnpj', 'recipient', 'total')}
     request = dict(pid=pid, invoice=data)
     if invoice['items'] and all(gtin(item['gtin']) for item in invoice['items']):
         data['products'] = [{key: item[key] for key in ('gtin', 'code', 'name', 'unit') if key in item}
@@ -1108,6 +1113,22 @@ class App:
             self.window.destroy()
 
 
+def _configure_diagnostic_log():
+    base = Path(os.environ.get('LOCALAPPDATA') or Path.home() / 'AppData' / 'Local')
+    log_path = base / 'ConferenciaCompras' / 'diagnostico.log'
+    if any(isinstance(handler, logging.FileHandler) and Path(handler.baseFilename) == log_path
+           for handler in LOGGER.handlers):
+        return
+    try:
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        handler = logging.FileHandler(log_path, encoding='utf-8')
+        handler.setFormatter(logging.Formatter('%(asctime)s %(levelname)s %(message)s'))
+        LOGGER.addHandler(handler)
+        LOGGER.setLevel(logging.INFO)
+    except OSError:
+        pass
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('xml', nargs='?', type=Path)
@@ -1121,6 +1142,7 @@ if __name__ == '__main__':
         print(json.dumps({'linhas': len(rows), 'vinculadas': sum(state.startswith('Vinculado')
               for _, _, state, _ in rows), 'acoes': actions, 'observacoes': notes}, ensure_ascii=True))
     else:
+        _configure_diagnostic_log()
         window = tk.Tk()
         app = App(window)
         if args.xml and args.piloto:

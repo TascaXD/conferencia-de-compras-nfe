@@ -56,7 +56,7 @@ Os testes ao vivo usaram comandos locais pontuais autorizados pelo Windows, dire
 
 - O app tenta a consulta no modo normal. Se o Windows identificar que o Intersig está elevado, solicita autorização apenas para o leitor. A confirmação vale para aquela consulta. Se o Intersig estiver fechado, minimizado ou bloqueado por outro motivo, o app mostra o aviso correspondente.
 - [autorizacao_leitor.py](autorizacao_leitor.py) abre o leitor pelo consentimento do Windows e troca dados por um canal local. [leitor_autorizado.py](leitor_autorizado.py) confirma o executável do ERP e recebe somente PID, chave, nome e CNPJ para consultar **Pedidos**. A leitura do XML, a comparação e o relatório rodam no app em modo normal. O OCR trabalha em memória.
-- Para consultas elevadas, o leitor protegido deve corresponder à versão exigida pelo app. Instale o leitor vigente com `Instalar Leitor.ps1` no computador em que o Vendas roda. O leitor vigente (**v24**) preserva a dupla leitura das quantidades e a identificação pelo CNPJ do F3. Usuários comuns têm somente leitura e execução na pasta protegida.
+- Para consultas elevadas, o leitor protegido deve corresponder à versão exigida pelo app. Instale o leitor vigente com `Instalar Leitor.ps1` no computador em que o Vendas roda. O leitor vigente (**v25**) preserva a dupla leitura das quantidades e a identificação pelo CNPJ do F3. Usuários comuns têm somente leitura e execução na pasta protegida.
 - Filial destinatária e TODAS têm prioridade. Dentro de cada grupo, o leitor usa a diferença entre o total da NF-e e o total reconhecido em duas leituras da lista. A busca preserva os outros pedidos e confirma cada vínculo com os dados do fornecedor e dos itens, inclusive quando uma NF-e cobre vários pedidos.
 - Depois de ler o grupo prioritário e as linhas de filial ilegível, o leitor dispensa abrir pedidos de outras filiais se todos os itens tiverem GTIN válido com correspondência única nos pedidos legíveis da filial destinatária ou em TODAS, sem conflito de SKU, referência ou variante. Se algum F7 prioritário falhar, mostre os candidatos identificados e marque a conferência incompleta, com o número do pedido ilegível e sem recomendações de ajuste. Divergências de CNPJ e unidade continuam no resumo. Linha sem GTIN válido ou nota grande demais para enviar os produtos mantém a busca completa.
 - No resumo de outro estabelecimento, mostre apenas pedidos com evidência ligada a um item da NF-e. GTIN válido ou referência completa identificam o candidato. Mostre o nome fiscal e compare as unidades, mantendo a divergência de CNPJ e sem propor ajustes ao pedido. Uma linha já apresentada nesse bloco não aparece novamente como item sem pedido.
@@ -96,7 +96,7 @@ A operação física segue no ERP. A equipe ajusta pedidos pelo fluxo de estorno
 
 ## Última verificação
 
-- **Offline:** 119 testes passaram (1 não executado: piloto ACCO sem o XML local da NF-e **1634498**). O caso de referência piloto ACCO tem 31 itens, 30 vínculos, dois avisos de filial e saldos suspensos enquanto resta um item sem vínculo.
+- **Offline:** 123 testes passaram (1 não executado: piloto ACCO sem o XML local da NF-e **1634498**). O caso de referência piloto ACCO tem 31 itens, 30 vínculos, dois avisos de filial e saldos suspensos enquanto resta um item sem vínculo.
 - **Ao vivo:** a busca em **Pedidos → TODAS → Razão Social → ACCO** preservou o foco e mostrou **0 resultados** nas duas leituras. Nenhum dos quatro pedidos históricos do piloto apareceu na grade com esse filtro. A causa não foi estabelecida. Use outra NF-e com pedido aprovado e visível na lista para validar a etapa ao vivo de ponta a ponta.
 
 
@@ -122,7 +122,7 @@ A raiz do repositório é a pasta do app. Registre um commit após validar cada 
 ### Segunda auditoria de identificação e atualização
 
 - identidade_produto.py é compartilhado pelo motor de conferência e pela parada antecipada do leitor. Modelos de aplicação, variantes, numeração e especificações conflitantes pedem revisão. RAM e armazenamento são comparados pelos rótulos quando presentes. A associação de fornecedor validada para a fonte FT0012GT permanece com aviso.
-- O leitor protegido desta versão exige **v24** (atualizado a partir da v19/v23). Use `Instalar Leitor.ps1` no host do Vendas elevado. A atualização do app portátil e a instalação do leitor protegido são etapas distintas.
+- O leitor protegido desta versão exige **v25** (atualizado a partir da v24). Use `Instalar Leitor.ps1` no host do Vendas elevado. A atualização do app portátil e a instalação do leitor protegido são etapas distintas.
 - A publicação verifica os arquivos SHA-256 do ZIP antes de trocar a versão ativa. A estrutura do manifesto de tamanhos continua legível pelos lançadores antigos. Para validar SHA-256 também na instalação e no cache, use o atualizador novo. Versões anteriores com manifesto continuam disponíveis para retorno. A exceção sem manifesto se restringe à cópia inicial anterior à interface atual.
 
 ### Auditorias da versão d00201a
@@ -141,7 +141,7 @@ Leitor v22. A matriz de embalagens cobre 1.152 combinações. A comparação ent
 
 ### Distribuição para as três empresas
 
-O destinatário da NF-e determina MATRIZ, CORPORATIVO ou FILIAL SC pelo CNPJ completo. XML de destinatário desconhecido fica pendente sem consulta pelo botão principal. O leitor v23 (atualizado para **v24** nesta rodada) tenta selecionar TODAS antes da pesquisa, confirma a grade e restringe o processo protegido à sessão do Windows. O caminho aceito pelo leitor protegido é C:\Intersig\VENDAS.exe, sujeito a verificação no TS da Matriz.
+O destinatário da NF-e determina MATRIZ, CORPORATIVO ou FILIAL SC pelo CNPJ completo. XML de destinatário desconhecido fica pendente sem consulta pelo botão principal. O leitor v23 (atualizado para **v25** nesta rodada) tenta selecionar TODAS antes da pesquisa, confirma a grade e restringe o processo protegido à sessão do Windows. O caminho aceito pelo leitor protegido é C:\Intersig\VENDAS.exe, sujeito a verificação no TS da Matriz.
 
 O ZIP inclui o LEIA-ME para a equipe e abre diretamente pelo lançador local. O atualizador aceita origem_atualizacao.txt ao lado do lançador, com caminho absoluto para a pasta de publicação autorizada, e mantém o cache de cada origem no perfil do Windows. A instalação do notebook mantém sua origem anterior. A pasta autorizada da Matriz e o teste ao vivo no TS seguem pendentes.
 
@@ -153,3 +153,11 @@ O ZIP inclui o LEIA-ME para a equipe e abre diretamente pelo lançador local. O 
 - `read_invoice` lê `protNFe/infProt/cStat`, `xMotivo` e `ide/finNFe`, exibindo avisos fiscais não bloqueantes quando `cStat` ≠ 100, `finNFe` ≠ 1 ou falta protocolo no XML.
 - `leitor_autorizado.py` separa as mensagens de diagnóstico para sessão diferente, caminho do executável diferente de `C:\Intersig\VENDAS.exe` (exibindo o caminho encontrado) e dados inválidos da NF-e.
 - `autorizacao_leitor.py` instala ou atualiza o leitor protegido automaticamente via `Instalar Leitor.ps1` quando detecta leitor ausente ou desatualizado, solicitando apenas a confirmação de UAC do Windows.
+
+### Auditoria QA NF-e 19111 e ajustes (v25)
+
+- `conferencia.py` (`read_invoice` / `reader_request`) lê `emit/xFant` do XML e envia `fantasy` ao leitor (validado em `leitor_autorizado.py`).
+- `consultar_intersig.py` (`search_terms`, `search_plan`, `query_invoice`) busca por Razão Social (`xNome`) e Fantasia (`xFant`, com fallback para `xNome`), tentando 1ª e 2ª palavras não genéricas e ignorando termos genéricos (`COMERCIO`, `DISTRIBUIDORA`, `INDUSTRIA`, `LTDA`, `EIRELI`, `S/A`, `DE`, `DO`, `DA`, etc.), mantendo a confirmação do CNPJ completo no F3.
+- Mensagens de falha parcial no `query_invoice` exibem o modo real que falhou em vez de texto fixo.
+- `summary_report` e `failure_report` exibem apenas o título da NF-e e `"Nenhum pedido encontrado para este fornecedor."` na tela, registrando filtros usados, ressalva e dica do F7 no log de diagnóstico (`%LOCALAPPDATA%\ConferenciaCompras\diagnostico.log`).
+- Leitor protegido atualizado para **v25** (`autorizacao_leitor.py` e `Instalar Leitor.ps1`).

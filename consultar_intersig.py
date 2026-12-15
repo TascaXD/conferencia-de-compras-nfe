@@ -872,11 +872,44 @@ def view_order_items(grid, index, number):
     raise ConsultaIncompleta(f'A consulta F7 do pedido {number} não abriu. Confira os avisos do Intersig.')
 
 
+GENERIC_SUPPLIER_WORDS = frozenset({
+    'COMERCIO', 'COMERCIAL', 'DISTRIBUIDORA', 'DISTRIBUIDOR', 'DISTRIBUICAO',
+    'INDUSTRIA', 'INDUSTRIAL', 'IND', 'COM', 'IMPORTADORA', 'IMPORTACAO',
+    'EXPORTADORA', 'EXPORTACAO', 'IMP', 'EXP', 'SERVICOS', 'SERVICO',
+    'PRODUTOS', 'EQUIPAMENTOS', 'TECNOLOGIA', 'SOLUCOES', 'SISTEMAS',
+    'LTDA', 'EIRELI', 'ME', 'EPP', 'SA', 'S', 'A', 'CIA', 'SS', 'SLU',
+    'DE', 'DO', 'DA', 'DOS', 'DAS', 'E', 'EM', 'NO', 'NA', 'NOS', 'NAS', 'PARA', 'POR',
+})
+
+
+def search_terms(name):
+    words = [word for word in clean(name or '').split()
+             if len(word) > 1 and word not in GENERIC_SUPPLIER_WORDS]
+    return list(dict.fromkeys(words))
+
+
+def search_plan(invoice):
+    razao_terms = search_terms(invoice.get('supplier', ''))
+    fantasia_raw = (invoice.get('fantasy') or '').strip()
+    fantasia_terms = search_terms(fantasia_raw) if fantasia_raw else razao_terms
+    if fantasia_raw and not fantasia_terms:
+        fantasia_terms = razao_terms
+    plan = []
+    if razao_terms:
+        plan.append(('Razão Social', razao_terms[0]))
+    if fantasia_terms:
+        plan.append(('Fantasia', fantasia_terms[0]))
+    if len(razao_terms) >= 2:
+        plan.append(('Razão Social', razao_terms[1]))
+    if len(fantasia_terms) >= 2:
+        plan.append(('Fantasia', fantasia_terms[1]))
+    return list(dict.fromkeys(plan))
+
+
 def query_invoice(invoice):
-    terms = clean(invoice['supplier']).split()
-    if not terms or not invoice['cnpj'] or not invoice['key']:
-        raise ConsultaIncompleta('O XML precisa informar a chave da NF-e e o nome e CNPJ do fornecedor.')
-    search = terms[0]
+    plan = search_plan(invoice)
+    if not plan or not invoice['cnpj'] or not invoice['key']:
+        raise ConsultaIncompleta('O XML precisa informar a chave da NF-e, o CNPJ e um nome identificável do fornecedor.')
     main = ready_menu()
 
     found = forms('TForm_ORCA_PED_COMPRA')
@@ -895,9 +928,9 @@ def query_invoice(invoice):
     ensure_all_branches(form, grid)
     found_orders = {}
     search_error = ''
-    tried_modes = []
-    for mode in ('Razão Social', 'Fantasia'):
-        tried_modes.append(mode)
+    tried = []
+    for mode, search in plan:
+        tried.append(f'{mode} “{search}”')
         try:
             choose_radio(form, mode)
             entries = search_order_list(form, grid, edit, search)
@@ -905,7 +938,7 @@ def query_invoice(invoice):
         except ConsultaIncompleta as error:
             if not found_orders:
                 raise
-            search_error = f'Busca pelo nome fantasia incompleta. {error}'
+            search_error = f'Busca por {mode} (“{search}”) incompleta. {error}'
             break
         for order in captured:
             number = order['id'].lstrip('0')
@@ -916,8 +949,8 @@ def query_invoice(invoice):
         if any(order['items'] for order in found_orders.values()):
             break
     filters_used = (
-        f'aba Pedidos · empresa TODAS · busca por “{search}” em '
-        f'{" e ".join(tried_modes)} · período e status padrão da tela'
+        f'aba Pedidos · empresa TODAS · tentativas: {", ".join(tried)} · '
+        'período e status padrão da tela'
     )
     if found_orders:
         return order_source(invoice, found_orders.values(), search_error, search_filters=filters_used)

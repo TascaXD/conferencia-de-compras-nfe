@@ -58,9 +58,12 @@ def consulta(request):
     erro_vendas = diagnosticar_vendas(pid)
     if erro_vendas:
         raise ValueError(erro_vendas)
+    fantasy = invoice.get('fantasy', '')
     if (not re.fullmatch('[0-9]{14}', invoice['cnpj'])
             or not re.fullmatch('[0-9]{44}', invoice['key'])
-            or not 0 < len(invoice['supplier']) <= 120):
+            or not 0 < len(invoice['supplier']) <= 120
+            or not isinstance(fantasy, str)
+            or len(fantasy) > 120):
         raise ValueError('Os dados da NF-e na solicitação (CNPJ, chave ou fornecedor) são inválidos.')
     reader.PROCESS = pid
     return reader.query_invoice(invoice)

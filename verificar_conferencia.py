@@ -559,14 +559,26 @@ class ConferenciaTests(unittest.TestCase):
         self.assertNotIn('compradora', self.summary())
         self.assertNotIn('Pedido 10', self.summary())
         self.source['orders'] = []
-        rendered_empty = self.summary()
-        self.assertIn('Nenhum pedido apareceu com os filtros usados', rendered_empty)
-        self.assertIn('Isso não prova que o pedido não existe', rendered_empty)
-        self.assertIn('Filtros usados:', rendered_empty)
+        with self.assertLogs('conferencia', level='INFO') as log_empty:
+            empty_blocks = summary_report(self.invoice, self.source)
+        self.assertLessEqual(len(empty_blocks), 2)
+        self.assertEqual(empty_blocks[-1], ('heading', 'Nenhum pedido encontrado para este fornecedor.'))
+        rendered_empty = '\n'.join(text for _, text in empty_blocks)
+        self.assertNotIn('Filtros usados:', rendered_empty)
+        self.assertNotIn('Isso não prova que o pedido não existe', rendered_empty)
+        self.assertTrue(any('Filtros usados:' in entry and 'Isso não prova que o pedido não existe' in entry
+                            for entry in log_empty.output))
+
         error = ValueError('Nenhum pedido apareceu em Pedidos para a busca.')
-        failure = failure_report(self.invoice, error)
-        self.assertIn(('heading', 'Nenhum pedido apareceu com os filtros usados'), failure)
-        self.assertTrue(any('Isso não prova que o pedido não existe' in text for _, text in failure))
+        with self.assertLogs('conferencia', level='INFO') as log_failure:
+            failure = failure_report(self.invoice, error)
+        self.assertLessEqual(len(failure), 2)
+        self.assertEqual(failure[-1], ('heading', 'Nenhum pedido encontrado para este fornecedor.'))
+        self.assertTrue(any('Nenhum pedido apareceu em Pedidos para a busca.' in entry for entry in log_failure.output))
+
+        interrupted = failure_report(self.invoice, ValueError('A tela do Intersig mudou durante a consulta.'))
+        self.assertIn(('heading', 'Conferência interrompida'), interrupted)
+        self.assertIn(('body', 'A tela do Intersig mudou durante a consulta.'), interrupted)
 
     def test_resumo_sinaliza_sku_extra_sem_atribuir_pedido(self):
         self.source['products'] = [dict(sku='000009', name='Produto extra', gtin=OTHER_GTIN)]
@@ -1588,9 +1600,148 @@ class AuditoriaQATests(unittest.TestCase):
               patch.object(reader, 'read_invoice_orders', return_value=[])):
             with self.assertRaisesRegex(
                 ConsultaIncompleta,
-                r'Nenhum pedido apareceu com os filtros usados.*Razão Social e Fantasia.*Isso não prova que o pedido não existe',
+                r'Nenhum pedido apareceu com os filtros usados.*Razão Social.*Fantasia.*Isso não prova que o pedido não existe',
             ):
                 query_invoice(dict(supplier='Fornecedor Teste', cnpj='12345678000111', key='teste'))
+
+    def test_xfant_nfe_19111_e_segunda_palavra_nao_generica(self):
+        import consultar_intersig as reader
+
+        xml = (
+            '<nfeProc><NFe><infNFe Id="NFe43261236131006000145550010000191114394041693" versao="4.00">'
+            '<ide><nNF>19111</nNF><finNFe>1</finNFe></ide>'
+            '<emit><CNPJ>36131006000145</CNPJ><xNome>RBR SECURITY COMERCIO DE EQUIPAMENTOS</xNome>'
+            '<xFant>TECLINE PORTO ALEGRE</xFant></emit>'
+            '<dest><CNPJ>04912543000306</CNPJ></dest>'
+            '<det nItem="1"><prod><cProd>P1</cProd><cEAN>7891000000014</cEAN>'
+            '<xProd>ITEM TESTE</xProd><CFOP>5102</CFOP><uCom>UND</uCom><qCom>1.0000</qCom>'
+            '<xPed>10516</xPed></prod></det>'
+            '<total><ICMSTot><vNF>100.00</vNF></ICMSTot></total>'
+            '</infNFe></NFe></nfeProc>'
+        )
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / '19111.xml'
+            path.write_text(xml, encoding='utf-8')
+            invoice = read_invoice(path)
+
+        self.assertEqual(invoice['fantasy'], 'TECLINE PORTO ALEGRE')
+        req = reader_request(123, invoice)
+        self.assertEqual(req['invoice']['fantasy'], 'TECLINE PORTO ALEGRE')
+
+        bounds = type('Rect', (), {'left': 0, 'right': 200})()
+        order = dict(id='10516', supplier_cnpj='36131006000145', branch='FILIAL SC', items=[{'sku': '000001'}])
+        with (patch.object(reader, 'ready_menu', return_value=1),
+              patch.object(reader, 'forms', return_value=[2]),
+              patch.object(reader, 'choose_radio') as radio,
+              patch.object(reader, 'ensure_all_branches'),
+              patch.object(reader, 'children', side_effect=[[3], [4]]),
+              patch.object(reader, 'rect', return_value=bounds),
+              patch.object(reader.u, 'IsWindowEnabled', return_value=True),
+              patch.object(reader, 'search_order_list', side_effect=[[], [(0, '10516', 'FILIAL SC', None)]]) as search,
+              patch.object(reader, 'read_invoice_orders', side_effect=[[], [order]])):
+            source = query_invoice(req['invoice'])
+        self.assertEqual(source['orders'], [order])
+        self.assertEqual([call.args[1] for call in radio.call_args_list], ['Pedidos', 'Razão Social', 'Fantasia'])
+        self.assertEqual([call.args[3] for call in search.call_args_list], ['RBR', 'TECLINE'])
+
+        # Quando a 1ª palavra não encontra, tenta a 2ª palavra não genérica de Razão Social e Fantasia.
+        with (patch.object(reader, 'ready_menu', return_value=1),
+              patch.object(reader, 'forms', return_value=[2]),
+              patch.object(reader, 'choose_radio') as radio2,
+              patch.object(reader, 'ensure_all_branches'),
+              patch.object(reader, 'children', side_effect=[[3], [4]]),
+              patch.object(reader, 'rect', return_value=bounds),
+              patch.object(reader.u, 'IsWindowEnabled', return_value=True),
+              patch.object(reader, 'search_order_list', return_value=[]) as search2,
+              patch.object(reader, 'read_invoice_orders', return_value=[])):
+            with self.assertRaises(ConsultaIncompleta):
+                query_invoice(req['invoice'])
+        self.assertEqual(
+            [(call.args[1], search2.call_args_list[idx].args[3])
+             for idx, call in enumerate(radio2.call_args_list[1:])],
+            [
+                ('Razão Social', 'RBR'), ('Fantasia', 'TECLINE'),
+                ('Razão Social', 'SECURITY'), ('Fantasia', 'PORTO'),
+            ],
+        )
+
+    def test_palavras_genericas_nao_sao_usadas_como_termo_unico(self):
+        import consultar_intersig as reader
+
+        self.assertEqual(reader.search_terms('COMERCIO DISTRIBUIDORA INDUSTRIA LTDA EIRELI S/A DE DO DA'), [])
+        self.assertEqual(reader.search_terms('DISTRIBUIDORA ALFA DE EQUIPAMENTOS LTDA'), ['ALFA'])
+        self.assertEqual(
+            reader.search_plan({'supplier': 'COMERCIO DE EQUIPAMENTOS LTDA', 'fantasy': 'EIRELI S/A'}),
+            [],
+        )
+        with self.assertRaisesRegex(ConsultaIncompleta, 'nome identificável'):
+            query_invoice({'supplier': 'COMERCIO LTDA', 'fantasy': 'DE DO DA', 'cnpj': '12345678000111', 'key': '1' * 44})
+
+    def test_xfant_rejeita_pedido_de_cnpj_diferente(self):
+        import consultar_intersig as reader
+
+        bounds = type('Rect', (), {'left': 0, 'right': 200})()
+        invoice = {
+            'supplier': 'RBR SECURITY COMERCIO DE EQUIPAMENTOS',
+            'fantasy': 'TECLINE PORTO ALEGRE',
+            'cnpj': '36131006000145',
+            'key': '43261236131006000145550010000191114394041693',
+        }
+        with (patch.object(reader, 'ready_menu', return_value=1),
+              patch.object(reader, 'forms', return_value=[2]),
+              patch.object(reader, 'choose_radio'),
+              patch.object(reader, 'ensure_all_branches'),
+              patch.object(reader, 'children', side_effect=[[3], [4]]),
+              patch.object(reader, 'rect', return_value=bounds),
+              patch.object(reader.u, 'IsWindowEnabled', return_value=True),
+              patch.object(reader, 'search_order_list', side_effect=[[], [(0, '99999', 'FILIAL SC', None)], [], []]),
+              patch.object(reader, 'supplier_in_matricial', return_value='99999999000199'),
+              patch.object(reader, 'view_order_items') as view_items):
+            with self.assertRaises(ConsultaIncompleta):
+                query_invoice(invoice)
+            view_items.assert_not_called()
+
+    def test_erro_parcial_mostra_modo_real_que_falhou(self):
+        import consultar_intersig as reader
+
+        bounds = type('Rect', (), {'left': 0, 'right': 200})()
+        partial_order = dict(id='10516', supplier_cnpj='36131006000145', branch='FILIAL SC', items=[])
+        with (patch.object(reader, 'ready_menu', return_value=1),
+              patch.object(reader, 'forms', return_value=[2]),
+              patch.object(reader, 'choose_radio'),
+              patch.object(reader, 'ensure_all_branches'),
+              patch.object(reader, 'children', side_effect=[[3], [4]]),
+              patch.object(reader, 'rect', return_value=bounds),
+              patch.object(reader.u, 'IsWindowEnabled', return_value=True),
+              patch.object(reader, 'search_order_list', side_effect=[[(0, '10516', 'FILIAL SC', None)], [], RuntimeError('unused')]),
+              patch.object(reader, 'read_invoice_orders', side_effect=[[partial_order], ConsultaIncompleta('grade indisponível')])):
+            # Como Razão Social "RBR" achou pedido sem itens, a falha seguinte em Fantasia "TECLINE" informa o modo real;
+            # já se falhar na 3ª tentativa (Razão Social "SECURITY"), informa Razão Social.
+            source = query_invoice({
+                'supplier': 'RBR SECURITY',
+                'fantasy': 'TECLINE',
+                'cnpj': '36131006000145',
+                'key': '1' * 44,
+            })
+        self.assertTrue(any('Busca por Fantasia (“TECLINE”) incompleta' in note for note in source['catalog_notes']))
+
+        with (patch.object(reader, 'ready_menu', return_value=1),
+              patch.object(reader, 'forms', return_value=[2]),
+              patch.object(reader, 'choose_radio'),
+              patch.object(reader, 'ensure_all_branches'),
+              patch.object(reader, 'children', side_effect=[[3], [4]]),
+              patch.object(reader, 'rect', return_value=bounds),
+              patch.object(reader.u, 'IsWindowEnabled', return_value=True),
+              patch.object(reader, 'search_order_list', side_effect=[[(0, '10516', 'FILIAL SC', None)], [], []]),
+              patch.object(reader, 'read_invoice_orders', side_effect=[[partial_order], [], ConsultaIncompleta('tempo esgotado')])):
+            source2 = query_invoice({
+                'supplier': 'RBR SECURITY',
+                'fantasy': 'TECLINE',
+                'cnpj': '36131006000145',
+                'key': '1' * 44,
+            })
+        self.assertTrue(any('Busca por Razão Social (“SECURITY”) incompleta' in note for note in source2['catalog_notes']))
+        self.assertFalse(any('nome fantasia' in note.lower() for note in source2['catalog_notes']))
 
 
 PILOT_XML = None

@@ -2,7 +2,7 @@
 $ErrorActionPreference = 'Stop'
 $python = Join-Path $env:LOCALAPPDATA 'Python\pythoncore-3.14-64\python.exe'
 if (-not (Test-Path -LiteralPath $python -PathType Leaf)) { throw 'O Python 3.14 do projeto não foi localizado.' }
-$readerVersion = 24
+$readerVersion = 25
 $targetName = "ConferenciaComprasLeitor-v$readerVersion"
 $readerStage = Join-Path ([IO.Path]::GetTempPath()) ('conferencia-leitor-' + [Guid]::NewGuid().ToString('N'))
 $null = New-Item -ItemType Directory -Path $readerStage
