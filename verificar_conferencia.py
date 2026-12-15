@@ -360,10 +360,12 @@ class GradeF7Tests(unittest.TestCase):
 
     def test_leitor_autorizado_antigo_precisa_de_atualizacao(self):
         for version in (9, 10, 11, 12, 13, 14, 15, 16, 17):
-            with self.subTest(version=version), patch('autorizacao_leitor.leitor_instalado',
-                                                      return_value=(Path('leitor'), version)):
+            with (self.subTest(version=version),
+                  patch('autorizacao_leitor.leitor_instalado', return_value=(Path('leitor'), version)),
+                  patch('autorizacao_leitor.instalar_leitor_automatico') as installer):
                 with self.assertRaisesRegex(ValueError, 'Instalar Leitor.ps1') as error:
                     consulta_autorizada({}, None)
+                installer.assert_called_once_with('Atualizando', None, None)
                 self.assertNotRegex(str(error.exception), r'\bv\d+')
 
     def test_recuperacao_de_celula_exige_duas_leituras_e_respeita_conflito(self):
@@ -450,12 +452,49 @@ class OrigemIntersigTests(unittest.TestCase):
     def test_leitor_ausente_ou_desatualizado_pede_instalacao(self):
         import autorizacao_leitor as reader
 
-        with patch.object(reader, 'leitor_instalado', side_effect=ValueError('precisa ser instalado')):
-            with self.assertRaisesRegex(ValueError, 'instalado'):
-                reader.consulta_autorizada({}, None)
-        with patch.object(reader, 'leitor_instalado', return_value=(Path('.'), reader.VERSAO_LEITOR - 1)):
-            with self.assertRaisesRegex(ValueError, 'Instalar Leitor'):
-                reader.consulta_autorizada({}, None)
+        with (patch.object(reader, 'leitor_instalado',
+                           side_effect=[ValueError('precisa ser instalado'), (Path('leitor'), reader.VERSAO_LEITOR)]),
+              patch.object(reader, 'instalar_leitor_automatico') as installer):
+            self.assertEqual(reader.garantir_leitor_instalado(), (Path('leitor'), reader.VERSAO_LEITOR))
+            installer.assert_called_once_with('Instalando', None, None)
+        with (patch.object(reader, 'leitor_instalado',
+                           side_effect=[(Path('leitor'), reader.VERSAO_LEITOR - 1),
+                                        (Path('leitor'), reader.VERSAO_LEITOR)]),
+              patch.object(reader, 'instalar_leitor_automatico') as installer):
+            self.assertEqual(reader.garantir_leitor_instalado(), (Path('leitor'), reader.VERSAO_LEITOR))
+            installer.assert_called_once_with('Atualizando', None, None)
+
+    def test_instalacao_automatica_trata_cancelamento_uac_e_erro(self):
+        import autorizacao_leitor as reader
+
+        def fake_popen(message, returncode):
+            class FakeWorker:
+                def __init__(self, cmd, stdout=None, stderr=None, creationflags=0):
+                    self.returncode = returncode
+                    if stdout is not None:
+                        stdout.write(message.encode('utf-8'))
+                        stdout.flush()
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *args):
+                    return False
+
+                def wait(self, timeout=None):
+                    return self.returncode
+
+                def kill(self):
+                    pass
+
+            return FakeWorker
+
+        with patch.object(reader.subprocess, 'Popen', fake_popen('A operação foi cancelada pelo usuário.', 1)):
+            with self.assertRaisesRegex(ValueError, 'foi cancelada'):
+                reader.instalar_leitor_automatico('Instalando')
+        with patch.object(reader.subprocess, 'Popen', fake_popen('Erro inesperado ao gravar arquivo.', 1)):
+            with self.assertRaisesRegex(ValueError, 'Não foi possível instalar o leitor do Intersig automaticamente'):
+                reader.instalar_leitor_automatico('Instalando')
 
     def test_vendas_fechado_ou_com_duas_instancias(self):
         with self.assertRaisesRegex(ValueError, 'fechado nesta sessão'):

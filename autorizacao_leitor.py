@@ -7,6 +7,7 @@ from multiprocessing.connection import PipeConnection
 import os
 from pathlib import Path
 import subprocess
+import tempfile
 from time import monotonic
 from uuid import uuid4
 
@@ -77,10 +78,74 @@ def aceitar_leitor(pipe, process, cancel, deadline):
         pending.GetOverlappedResult(True)
 
 
-def consulta_autorizada(request, cancel, on_progress=None):
+def instalar_leitor_automatico(acao='Instalando', cancel=None, on_progress=None):
+    instalador = Path(__file__).resolve().with_name('Instalar Leitor.ps1')
+    if not instalador.is_file():
+        raise ValueError('O instalador do leitor do Intersig não foi encontrado na pasta do aplicativo.')
+    if on_progress:
+        on_progress(f'{acao} o leitor do Intersig… Confirme a permissão do Windows se solicitada.')
+    powershell = (Path(os.environ.get('SystemRoot', r'C:\Windows'))
+                  / 'System32' / 'WindowsPowerShell' / 'v1.0' / 'powershell.exe')
+    with tempfile.TemporaryDirectory() as directory:
+        log_path = Path(directory) / 'instalacao.log'
+        with log_path.open('wb') as log_file, subprocess.Popen(
+            [str(powershell), '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', str(instalador)],
+            stdout=log_file, stderr=subprocess.STDOUT, creationflags=subprocess.CREATE_NO_WINDOW,
+        ) as worker:
+            deadline = monotonic() + 120
+            while True:
+                try:
+                    worker.wait(timeout=.25)
+                    break
+                except subprocess.TimeoutExpired:
+                    stopped = cancel is not None and cancel.is_set()
+                    if stopped or monotonic() >= deadline:
+                        worker.kill()
+                        worker.wait()
+                        raise ValueError(
+                            'Consulta cancelada.' if stopped else
+                            'Tempo limite atingido ao instalar o leitor do Intersig. '
+                            'Clique em Continuar para tentar novamente.'
+                        )
+        if worker.returncode != 0:
+            raw = log_path.read_bytes()
+            try:
+                output = raw.decode('utf-8')
+            except UnicodeDecodeError:
+                output = raw.decode('cp1252', errors='replace')
+            lower = output.lower()
+            if ('cancelada pelo usuário' in lower or 'cancelada pelo usuario' in lower
+                    or 'canceled by the user' in lower or '1223' in lower):
+                raise ValueError('A autorização do Windows para instalar o leitor foi cancelada. '
+                                 'Clique em Continuar para tentar novamente.')
+            lines = [line.strip() for line in output.splitlines() if line.strip()]
+            detail = (lines[-1][:200] + ' ') if lines else ''
+            raise ValueError(f'Não foi possível instalar o leitor do Intersig automaticamente. '
+                             f'{detail}Clique em Continuar para tentar novamente.')
+
+
+def garantir_leitor_instalado(cancel=None, on_progress=None):
+    try:
+        pasta, versao = leitor_instalado()
+    except ValueError as error:
+        if 'Arquivos de Programas' in str(error):
+            raise
+        acao = 'Instalando'
+    else:
+        if versao == VERSAO_LEITOR:
+            return pasta, versao
+        acao = 'Atualizando'
+
+    instalar_leitor_automatico(acao, cancel, on_progress)
     pasta, versao = leitor_instalado()
     if versao != VERSAO_LEITOR:
-        raise ValueError('Atualize o leitor do Intersig neste computador com o arquivo Instalar Leitor.ps1 e clique em Continuar.')
+        raise ValueError('Não foi possível atualizar o leitor do Intersig automaticamente. '
+                         'Execute Instalar Leitor.ps1 e clique em Continuar.')
+    return pasta, versao
+
+
+def consulta_autorizada(request, cancel, on_progress=None):
+    pasta, _ = garantir_leitor_instalado(cancel, on_progress)
     identifier = uuid4().hex
     kernel = c.windll.kernel32
     kernel.GetProcessId.argtypes = (w.HANDLE,)

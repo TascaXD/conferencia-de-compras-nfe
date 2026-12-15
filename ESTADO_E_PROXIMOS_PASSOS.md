@@ -96,7 +96,7 @@ A operação física segue no ERP. A equipe ajusta pedidos pelo fluxo de estorno
 
 ## Última verificação
 
-- **Offline:** 118 testes passaram (1 não executado: piloto ACCO sem o XML local da NF-e **1634498**). O caso de referência piloto ACCO tem 31 itens, 30 vínculos, dois avisos de filial e saldos suspensos enquanto resta um item sem vínculo.
+- **Offline:** 119 testes passaram (1 não executado: piloto ACCO sem o XML local da NF-e **1634498**). O caso de referência piloto ACCO tem 31 itens, 30 vínculos, dois avisos de filial e saldos suspensos enquanto resta um item sem vínculo.
 - **Ao vivo:** a busca em **Pedidos → TODAS → Razão Social → ACCO** preservou o foco e mostrou **0 resultados** nas duas leituras. Nenhum dos quatro pedidos históricos do piloto apareceu na grade com esse filtro. A causa não foi estabelecida. Use outra NF-e com pedido aprovado e visível na lista para validar a etapa ao vivo de ponta a ponta.
 
 
@@ -152,3 +152,4 @@ O ZIP inclui o LEIA-ME para a equipe e abre diretamente pelo lançador local. O 
 - `conferencia.py` e `consultar_intersig.py` registram os filtros usados e exibem ressalva explícita quando nenhum pedido aparece na busca.
 - `read_invoice` lê `protNFe/infProt/cStat`, `xMotivo` e `ide/finNFe`, exibindo avisos fiscais não bloqueantes quando `cStat` ≠ 100, `finNFe` ≠ 1 ou falta protocolo no XML.
 - `leitor_autorizado.py` separa as mensagens de diagnóstico para sessão diferente, caminho do executável diferente de `C:\Intersig\VENDAS.exe` (exibindo o caminho encontrado) e dados inválidos da NF-e.
+- `autorizacao_leitor.py` instala ou atualiza o leitor protegido automaticamente via `Instalar Leitor.ps1` quando detecta leitor ausente ou desatualizado, solicitando apenas a confirmação de UAC do Windows.
