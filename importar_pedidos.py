@@ -162,10 +162,10 @@ def import_orders(paths, invoice):
                 raise ValueError(f'{path.name} precisa ter a chave da NF-e ou ser identificado como exportação avulsa.')
             identity = cnpj(source.get('supplier_cnpj'))
             incoming = source['orders']
-            for key, branch in source.get('branches', {}).items():
-                if key in branches and branches[key] != branch:
+            for branch_cnpj, branch in source.get('branches', {}).items():
+                if branch_cnpj in branches and branches[branch_cnpj] != branch:
                     raise ValueError('As exportações divergem sobre a filial destinatária.')
-                branches[key] = branch
+                branches[branch_cnpj] = branch
             notes.extend(source.get('catalog_notes', []))
             products.extend(source.get('products', []))
             if source.get('invoice_key'):

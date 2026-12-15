@@ -13,38 +13,55 @@ from canal_leitor import limite_resposta, limite_solicitacao, nome_canal, pid_do
 import consultar_intersig as reader
 
 
-def confirmar_vendas(pid):
+CAMINHO_VENDAS = Path(r'C:/Intersig/VENDAS.exe')
+
+
+def diagnosticar_vendas(pid):
+    if type(pid) is not int or not 0 < pid < 2**32:
+        return 'O identificador do processo do Intersig na solicitação é inválido.'
     kernel = c.windll.kernel32
     kernel.ProcessIdToSessionId.argtypes = (w.DWORD, c.POINTER(w.DWORD))
     current, target = w.DWORD(), w.DWORD()
-    if (not kernel.ProcessIdToSessionId(os.getpid(), c.byref(current))
-            or not kernel.ProcessIdToSessionId(pid, c.byref(target))
-            or current.value != target.value):
-        return False
+    if not kernel.ProcessIdToSessionId(os.getpid(), c.byref(current)) or not kernel.ProcessIdToSessionId(pid, c.byref(target)):
+        return 'Não foi possível confirmar a sessão do Windows do processo do Intersig.'
+    if current.value != target.value:
+        return (f'O processo do Intersig está na sessão {target.value} do Windows, '
+                f'diferente da sessão {current.value} do leitor.')
     kernel.OpenProcess.argtypes = (w.DWORD, w.BOOL, w.DWORD)
     kernel.OpenProcess.restype = w.HANDLE
     kernel.CloseHandle.argtypes = (w.HANDLE,)
     kernel.QueryFullProcessImageNameW.argtypes = (w.HANDLE, w.DWORD, w.LPWSTR, c.POINTER(w.DWORD))
     process = kernel.OpenProcess(0x1000, False, pid)
     if not process:
-        return False
+        return 'Não foi possível abrir o processo do Intersig para confirmar o executável.'
     try:
         path = c.create_unicode_buffer(1024)
         size = w.DWORD(len(path))
-        return bool(kernel.QueryFullProcessImageNameW(process, 0, path, c.byref(size))
-                    and Path(path.value) == Path(r'C:/Intersig/VENDAS.exe'))
+        if not kernel.QueryFullProcessImageNameW(process, 0, path, c.byref(size)):
+            return 'Não foi possível consultar o caminho do executável do Intersig.'
+        encontrado = Path(path.value)
+        if encontrado != CAMINHO_VENDAS:
+            return (f'O executável do Intersig encontrado foi {encontrado}, '
+                    f'diferente do caminho esperado {CAMINHO_VENDAS}.')
+        return ''
     finally:
         kernel.CloseHandle(process)
+
+
+def confirmar_vendas(pid):
+    return diagnosticar_vendas(pid) == ''
 
 
 def consulta(request):
     pid = request['pid']
     invoice = request['invoice']
-    if (type(pid) is not int or not 0 < pid < 2**32 or not confirmar_vendas(pid)
-            or not re.fullmatch('[0-9]{14}', invoice['cnpj'])
+    erro_vendas = diagnosticar_vendas(pid)
+    if erro_vendas:
+        raise ValueError(erro_vendas)
+    if (not re.fullmatch('[0-9]{14}', invoice['cnpj'])
             or not re.fullmatch('[0-9]{44}', invoice['key'])
             or not 0 < len(invoice['supplier']) <= 120):
-        raise ValueError('A solicitação da consulta ou a sessão do Intersig é inválida.')
+        raise ValueError('Os dados da NF-e na solicitação (CNPJ, chave ou fornecedor) são inválidos.')
     reader.PROCESS = pid
     return reader.query_invoice(invoice)
 

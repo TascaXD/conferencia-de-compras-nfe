@@ -45,10 +45,18 @@ def read_invoice(path):
     if info is None:
         raise ValueError('O XML selecionado não contém uma NF-e.')
     value = lambda field: info.findtext(field, default='')
+    protocol = root.find('.//{*}protNFe/{*}infProt')
+    protocol_status = (protocol.findtext('{*}cStat', default='') or '').strip() if protocol is not None else ''
+    protocol_reason = (protocol.findtext('{*}xMotivo', default='') or '').strip() if protocol is not None else ''
     invoice = dict(key=info.get('Id', '').removeprefix('NFe'), number=value('{*}ide/{*}nNF'),
                    supplier=value('{*}emit/{*}xNome'), cnpj=value('{*}emit/{*}CNPJ'),
                    recipient=value('{*}dest/{*}CNPJ'),
-                   total=value('{*}total/{*}ICMSTot/{*}vNF'), items=[])
+                   total=value('{*}total/{*}ICMSTot/{*}vNF'),
+                   purpose=value('{*}ide/{*}finNFe').strip(),
+                   protocol_status=protocol_status,
+                   protocol_reason=protocol_reason,
+                   has_protocol=protocol is not None,
+                   items=[])
     seen_lines = set()
     for position, detail in enumerate(info.findall('{*}det'), 1):
         line = detail.get('nItem', '').strip()
@@ -59,7 +67,7 @@ def read_invoice(path):
         if product is None:
             raise ValueError(f'Item {line} da NF-e sem o elemento prod.')
         fields = {name: product.findtext('{*}' + name, default='') for name in
-                  ('cProd', 'xProd', 'cEAN', 'qCom', 'uCom', 'xPed')}
+                  ('cProd', 'xProd', 'cEAN', 'CFOP', 'qCom', 'uCom', 'xPed')}
         if not all(fields[key].strip() for key in ('cProd', 'xProd', 'uCom')):
             raise ValueError(f'Item {line} da NF-e sem código, descrição ou unidade.')
         try:
@@ -69,11 +77,37 @@ def read_invoice(path):
         if not quantity.is_finite() or quantity <= 0:
             raise ValueError('Quantidade inválida no item ' + detail.get('nItem', '?'))
         invoice['items'].append(dict(line=detail.get('nItem', ''), code=fields['cProd'],
-            name=fields['xProd'], gtin=fields['cEAN'], qty=quantity, unit=fields['uCom'],
-            order=fields['xPed']))
+            name=fields['xProd'], gtin=fields['cEAN'], cfop=fields['CFOP'].strip(),
+            qty=quantity, unit=fields['uCom'], order=fields['xPed']))
     if not invoice['items']:
         raise ValueError('A NF-e não contém itens.')
     return invoice
+
+
+FIN_NFE_LABELS = {
+    '2': 'complementar',
+    '3': 'de ajuste',
+    '4': 'de devolução',
+}
+
+
+def invoice_warnings(invoice):
+    warnings = []
+    if invoice.get('has_protocol') is False:
+        warnings.append(('action', 'Aviso fiscal · XML sem protocolo de autorização (protNFe). '
+                                   'Confira a situação da NF-e antes da entrada.'))
+    elif invoice.get('has_protocol') is True:
+        status = (invoice.get('protocol_status') or '').strip()
+        if status != '100':
+            reason = (invoice.get('protocol_reason') or '').strip()
+            detail = f' ({reason})' if reason else ''
+            warnings.append(('action', f'Aviso fiscal · NF-e não autorizada (cStat {status or "ausente"}{detail}). '
+                                       'Confira a situação antes da entrada.'))
+    purpose = (invoice.get('purpose') or '').strip()
+    if purpose and purpose != '1':
+        label = FIN_NFE_LABELS.get(purpose, f'código {purpose}')
+        warnings.append(('action', f'Aviso fiscal · NF-e {label} (finNFe={purpose}), não é compra normal.'))
+    return warnings
 
 
 def units_in_order(item, order_unit):
@@ -424,12 +458,13 @@ def evaluate_with_differences(invoice, source, choices=None):
 
 
 def report(invoice, source, choices=None):
+    warnings = invoice_warnings(invoice)
     if warning := recipient_warning(invoice):
-        return [invoice_title(invoice), ('action', warning)]
+        return [invoice_title(invoice)] + warnings + [('action', warning)]
     results, actions, notes, _, provisional = evaluate_with_differences(invoice, source, choices)
     if results and results[0][2] == 'Consulta incompleta':
         details = source.get('catalog_notes') or notes
-        return [('title', f'NF-e {invoice["number"]}'), ('heading', 'Conferência incompleta')] + [
+        return [('title', f'NF-e {invoice["number"]}')] + warnings + [('heading', 'Conferência incompleta')] + [
             ('body', detail) for detail in details]
     linked = defaultdict(list)
     pending = []
@@ -440,7 +475,7 @@ def report(invoice, source, choices=None):
             pending.append((item, sku, status, selection))
     all_held = any(note.startswith('Saldos suspensos.') for note in notes)
     count = len(source['orders'])
-    blocks = [('title', f'NF-e {invoice["number"]} · {count} pedido(s) encontrado(s)')]
+    blocks = [('title', f'NF-e {invoice["number"]} · {count} pedido(s) encontrado(s)')] + warnings
     if pending:
         blocks.append(('action', 'Há itens pendentes. Confira as orientações abaixo antes da entrada.'))
     for order in source['orders']:
@@ -809,21 +844,27 @@ def related_order_blocks(invoice, source, assigned_lines=()):
 
 def summary_report(invoice, source):
     title = invoice_title(invoice)
+    warnings = invoice_warnings(invoice)
     if warning := recipient_warning(invoice):
-        return [title, ('action', warning)]
+        return [title] + warnings + [('action', warning)]
     results, actions, notes, _, provisional = evaluate_with_differences(invoice, source)
     assigned_lines = {item['line'] for item, _, _, _ in results if item.get('matched_order')}
     related, shown_lines, all_located = related_order_blocks(invoice, source, assigned_lines)
     if results and results[0][2] == 'Consulta incompleta' and (source['orders'] or not source['complete']):
         if all_located and any(order.get('priority_unreadable') for order in
                                (*source['orders'], *source.get('related_orders', []))):
-            return [title] + related
+            return [title] + warnings + related
         pending = [('action', pending_action(item, '', 'Conferência pendente'))
                    for item in invoice['items'] if item['line'] not in shown_lines]
-        return [title, ('heading', 'Conferência incompleta')] + [
+        return [title] + warnings + [('heading', 'Conferência incompleta')] + [
             ('body', detail) for detail in (source.get('catalog_notes') or notes)] + pending + related
     if not source['orders'] and not related:
-        return [title, ('heading', 'Nenhum pedido encontrado')]
+        filters_text = (source.get('search_filters')
+                        or 'aba Pedidos · empresa TODAS · busca por razão social/fantasia · período e status padrão da tela')
+        return [title] + warnings + [
+            ('heading', 'Nenhum pedido apareceu com os filtros usados'),
+            ('body', f'Filtros usados: {filters_text}. Isso não prova que o pedido não existe.'),
+        ]
     if not source['orders']:
         results = [(item, '', 'Item não localizado nos pedidos consultados', ()) for item in invoice['items']]
 
@@ -835,12 +876,14 @@ def summary_report(invoice, source):
             by_order[order_id].append((item, sku, status))
         else:
             unmatched.append((item, sku, status, selection))
-    blocks = [title]
+    blocks = [title] + warnings
     if not by_order and not related:
         if any(status == 'Verificar pedido' for _, _, status, _ in unmatched):
             blocks.append(('heading', 'Confirme o pedido dos SKUs que aparecem em mais de um pedido'))
         else:
             blocks.append(('heading', 'Nenhum pedido com itens da NF-e foi identificado'))
+        if source.get('search_filters'):
+            blocks.append(('note', f'Filtros usados: {source["search_filters"]}.'))
 
     for order in source['orders']:
         number = order['id']
@@ -893,13 +936,16 @@ def summary_report(invoice, source):
 
 def failure_report(invoice, error):
     message = str(error) or type(error).__name__
+    blocks = [invoice_title(invoice)] + invoice_warnings(invoice)
     if isinstance(error, ValueError) and message.startswith((
-            'Nenhum pedido apareceu em Pedidos', 'Os pedidos encontrados pelo nome têm CNPJ diferente',
-            'Nenhum pedido do fornecedor foi confirmado')):
-        heading = 'Nenhum pedido encontrado para esta NF-e'
-    else:
-        heading = 'Conferência interrompida'
-    return [invoice_title(invoice), ('heading', heading), ('body', message)]
+            'Nenhum pedido apareceu com os filtros usados', 'Nenhum pedido apareceu em Pedidos',
+            'Os pedidos encontrados pelo nome têm CNPJ diferente', 'Nenhum pedido do fornecedor foi confirmado')):
+        blocks.extend([('heading', 'Nenhum pedido apareceu com os filtros usados'), ('body', message)])
+        if 'Isso não prova que o pedido não existe' not in message:
+            blocks.append(('note', 'Isso não prova que o pedido não existe. Confira os filtros de empresa, '
+                                   'período, status e nome do fornecedor no Intersig.'))
+        return blocks
+    return blocks + [('heading', 'Conferência interrompida'), ('body', message)]
 
 
 def reader_request(pid, invoice):

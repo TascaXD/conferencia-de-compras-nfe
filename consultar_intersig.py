@@ -895,7 +895,9 @@ def query_invoice(invoice):
     ensure_all_branches(form, grid)
     found_orders = {}
     search_error = ''
+    tried_modes = []
     for mode in ('Razão Social', 'Fantasia'):
+        tried_modes.append(mode)
         try:
             choose_radio(form, mode)
             entries = search_order_list(form, grid, edit, search)
@@ -913,11 +915,17 @@ def query_invoice(invoice):
             found_orders[number] = order
         if any(order['items'] for order in found_orders.values()):
             break
+    filters_used = (
+        f'aba Pedidos · empresa TODAS · busca por “{search}” em '
+        f'{" e ".join(tried_modes)} · período e status padrão da tela'
+    )
     if found_orders:
-        return order_source(invoice, found_orders.values(), search_error)
-    raise ConsultaIncompleta(f'Nenhum pedido do fornecedor foi confirmado pela busca por “{search}” '
-                             'na razão social ou no nome fantasia. No cadastro de produtos, use F7 '
-                             'e consulte Comprado (Pedidos de Compra).')
+        return order_source(invoice, found_orders.values(), search_error, search_filters=filters_used)
+    raise ConsultaIncompleta(
+        f'Nenhum pedido apareceu com os filtros usados ({filters_used}). '
+        'Isso não prova que o pedido não existe. No cadastro de produtos, use F7 '
+        'e consulte Comprado (Pedidos de Compra).'
+    )
 
 
 def search_order_list(form, grid, edit, search):
@@ -960,7 +968,7 @@ def read_invoice_orders(invoice, entries, main, edit, grid, search):
     return captured
 
 
-def order_source(invoice, captured, search_error):
+def order_source(invoice, captured, search_error, search_filters=''):
     from importar_pedidos import cnpj
 
     orders, related_orders, notes = [], [], []
@@ -978,9 +986,12 @@ def order_source(invoice, captured, search_error):
         notes.insert(0, 'Pedidos com CNPJ confirmado: ' + ', '.join(order['id'] for order in orders) + '.')
     if search_error:
         notes.append(search_error)
-    return dict(invoice_key=invoice['key'], supplier_cnpj=orders[0]['supplier_cnpj'] if orders else '',
-                orders=orders, related_orders=related_orders, branches=DESTINATION_BRANCHES,
-                complete=not notes, catalog_notes=notes)
+    result = dict(invoice_key=invoice['key'], supplier_cnpj=orders[0]['supplier_cnpj'] if orders else '',
+                  orders=orders, related_orders=related_orders, branches=DESTINATION_BRANCHES,
+                  complete=not notes, catalog_notes=notes)
+    if search_filters:
+        result['search_filters'] = search_filters
+    return result
 
 
 if __name__=='__main__':

@@ -520,10 +520,14 @@ class ConferenciaTests(unittest.TestCase):
         self.assertNotIn('compradora', self.summary())
         self.assertNotIn('Pedido 10', self.summary())
         self.source['orders'] = []
-        self.assertIn('Nenhum pedido encontrado', self.summary())
+        rendered_empty = self.summary()
+        self.assertIn('Nenhum pedido apareceu com os filtros usados', rendered_empty)
+        self.assertIn('Isso não prova que o pedido não existe', rendered_empty)
+        self.assertIn('Filtros usados:', rendered_empty)
         error = ValueError('Nenhum pedido apareceu em Pedidos para a busca.')
-        self.assertIn(('heading', 'Nenhum pedido encontrado para esta NF-e'),
-                      failure_report(self.invoice, error))
+        failure = failure_report(self.invoice, error)
+        self.assertIn(('heading', 'Nenhum pedido apareceu com os filtros usados'), failure)
+        self.assertTrue(any('Isso não prova que o pedido não existe' in text for _, text in failure))
 
     def test_resumo_sinaliza_sku_extra_sem_atribuir_pedido(self):
         self.source['products'] = [dict(sku='000009', name='Produto extra', gtin=OTHER_GTIN)]
@@ -1392,6 +1396,162 @@ class RelatorioCompraTests(unittest.TestCase):
         report = ('CNPJ: 11.111.111/1111-11\nCliente: 01234 / Fornecedor fictício\n'
                   'CPF: 12.345.678/0001-9\nVendedor: COMPRAS')
         self.assertEqual(supplier_cnpj_from_report(report), '')
+
+
+class AuditoriaQATests(unittest.TestCase):
+    def test_versao_leitor_sincronizada_com_instalador(self):
+        import re
+        import autorizacao_leitor as auth
+
+        ps1 = Path(__file__).with_name('Instalar Leitor.ps1').read_text(encoding='utf-8')
+        match = re.search(r'^\$readerVersion\s*=\s*(\d+)\b', ps1, re.M)
+        self.assertIsNotNone(match)
+        self.assertEqual(int(match[1]), auth.VERSAO_LEITOR)
+        self.assertIn('ConferenciaComprasLeitor-v$readerVersion', ps1)
+
+    def test_comparar_destino_instalado_distingue_ausente_igual_e_diferente(self):
+        import subprocess
+        import sys
+        from zipfile import ZipFile
+        from preparar_leitor import verificar_destino_instalado
+
+        script = Path(__file__).with_name('preparar_leitor.py')
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            zip_path = root / 'leitor.zip'
+            with ZipFile(zip_path, 'w') as archive:
+                archive.writestr('canal_leitor.py', 'VERSAO = 1\n')
+            target = root / 'destino'
+            self.assertEqual(verificar_destino_instalado(target, zip_path), 'ausente')
+            target.mkdir()
+            (target / 'canal_leitor.py').write_bytes(b'VERSAO = 1\n')
+            pycache = target / '__pycache__'
+            pycache.mkdir()
+            (pycache / 'canal_leitor.cpython-314.pyc').write_bytes(b'ignored')
+            self.assertEqual(verificar_destino_instalado(target, zip_path), 'igual')
+            equal_run = subprocess.run([sys.executable, '-B', str(script), '--comparar', str(target), str(zip_path)],
+                                       check=False)
+            self.assertEqual(equal_run.returncode, 22)
+            (target / 'canal_leitor.py').write_bytes(b'VERSAO = 2\n')
+            self.assertEqual(verificar_destino_instalado(target, zip_path), 'diferente')
+            diff_run = subprocess.run([sys.executable, '-B', str(script), '--comparar', str(target), str(zip_path)],
+                                      check=False)
+            self.assertEqual(diff_run.returncode, 25)
+
+    def test_aviso_fiscal_cstat_finnfe_e_sem_protocolo(self):
+        def write_xml(directory, name, fin_nfe='1', protocol=True, cstat='100', xmotivo='Autorizado o uso da NF-e'):
+            prot_xml = (
+                f'<protNFe versao="4.00"><infProt><cStat>{cstat}</cStat>'
+                f'<xMotivo>{xmotivo}</xMotivo></infProt></protNFe>'
+                if protocol else ''
+            )
+            xml = (
+                '<?xml version="1.0" encoding="utf-8"?>'
+                '<nfeProc xmlns="http://www.portalfiscal.inf.br/nfe" versao="4.00">'
+                '<NFe><infNFe Id="NFe12345678901234567890123456789012345678901234" versao="4.00">'
+                f'<ide><nNF>76931</nNF><finNFe>{fin_nfe}</finNFe></ide>'
+                '<emit><CNPJ>12345678000195</CNPJ><xNome>FORNECEDOR TESTE</xNome></emit>'
+                '<dest><CNPJ>04912543000306</CNPJ></dest>'
+                '<det nItem="1"><prod><cProd>P1</cProd><cEAN>7891000000014</cEAN>'
+                '<xProd>ITEM UM</xProd><CFOP>5102</CFOP><uCom>UND</uCom><qCom>13.0000</qCom></prod></det>'
+                '<det nItem="2"><prod><cProd>P2</cProd><cEAN>7891000000021</cEAN>'
+                '<xProd>ITEM DOIS</xProd><CFOP>5102</CFOP><uCom>UND</uCom><qCom>13.0000</qCom></prod></det>'
+                '<det nItem="3"><prod><cProd>P3</cProd><cEAN>7891000000038</cEAN>'
+                '<xProd>ITEM TRES</xProd><CFOP>5102</CFOP><uCom>UND</uCom><qCom>13.0000</qCom></prod></det>'
+                '<total><ICMSTot><vNF>390.00</vNF></ICMSTot></total>'
+                '</infNFe></NFe>'
+                f'{prot_xml}</nfeProc>'
+            )
+            path = Path(directory) / name
+            path.write_text(xml, encoding='utf-8')
+            return read_invoice(path)
+
+        with TemporaryDirectory() as directory:
+            normal = write_xml(directory, 'normal.xml')
+            source = {
+                'invoice_key': normal['key'],
+                'supplier_cnpj': normal['cnpj'],
+                'complete': True,
+                'orders': [{
+                    'id': '96987',
+                    'branch': 'MATRIZ',
+                    'supplier_cnpj': normal['cnpj'],
+                    'items': [
+                        {'sku': '000001', 'name': 'ITEM UM', 'gtin': '7891000000014', 'qty': Decimal(12), 'unit': 'UND'},
+                        {'sku': '000002', 'name': 'ITEM DOIS', 'gtin': '7891000000021', 'qty': Decimal(12), 'unit': 'UND'},
+                        {'sku': '000003', 'name': 'ITEM TRES', 'gtin': '7891000000038', 'qty': Decimal(12), 'unit': 'UND'},
+                    ],
+                }],
+            }
+            normal_text = '\n'.join(text for _, text in summary_report(normal, source))
+            self.assertNotIn('Aviso fiscal', normal_text)
+            self.assertIn('MATRIZ → FILIAL SC', normal_text)
+            self.assertEqual(normal_text.count('Ajustar quantidade'), 3)
+            self.assertIn('de 12 para 13 UND', normal_text)
+
+            cancelled = write_xml(directory, 'cancelada.xml', cstat='101', xmotivo='Cancelamento de NF-e homologado')
+            cancelled_text = '\n'.join(text for _, text in summary_report(cancelled, source))
+            self.assertIn('Aviso fiscal · NF-e não autorizada (cStat 101', cancelled_text)
+            cancelled_failure = '\n'.join(text for _, text in failure_report(cancelled, ValueError('erro')))
+            self.assertIn('cStat 101', cancelled_failure)
+
+            returned = write_xml(directory, 'devolucao.xml', fin_nfe='4')
+            returned_text = '\n'.join(text for _, text in summary_report(returned, source))
+            self.assertIn('Aviso fiscal · NF-e de devolução (finNFe=4)', returned_text)
+
+            no_prot = write_xml(directory, 'sem_protocolo.xml', protocol=False)
+            no_prot_text = '\n'.join(text for _, text in summary_report(no_prot, source))
+            self.assertIn('XML sem protocolo de autorização', no_prot_text)
+
+    def test_diagnosticar_vendas_mensagens_distintas(self):
+        import ctypes as ctypes
+        import leitor_autorizado as reader
+
+        def same_session(pid, output):
+            ctypes.cast(output, ctypes.POINTER(reader.w.DWORD)).contents.value = 1
+            return 1
+
+        def fill_other_path(process, flags, buffer, size):
+            other = r'D:\Outro\VENDAS.exe'
+            buffer.value = other
+            size._obj.value = len(other)
+            return 1
+
+        def fill_expected_path(process, flags, buffer, size):
+            expected = r'C:\Intersig\VENDAS.exe'
+            buffer.value = expected
+            size._obj.value = len(expected)
+            return 1
+
+        valid_invoice = {'cnpj': '12345678000195', 'key': '1' * 44, 'supplier': 'FORNECEDOR'}
+        with (patch.object(reader.c.windll.kernel32, 'ProcessIdToSessionId', side_effect=same_session),
+              patch.object(reader.c.windll.kernel32, 'OpenProcess', return_value=99),
+              patch.object(reader.c.windll.kernel32, 'CloseHandle', return_value=1)):
+            with patch.object(reader.c.windll.kernel32, 'QueryFullProcessImageNameW', side_effect=fill_other_path):
+                with self.assertRaisesRegex(ValueError, r'D:\\Outro\\VENDAS\.exe.*C:\\Intersig\\VENDAS\.exe'):
+                    reader.consulta({'pid': 123, 'invoice': valid_invoice})
+            with patch.object(reader.c.windll.kernel32, 'QueryFullProcessImageNameW', side_effect=fill_expected_path):
+                with self.assertRaisesRegex(ValueError, 'dados da NF-e'):
+                    reader.consulta({'pid': 123, 'invoice': {'cnpj': '123', 'key': '1' * 44, 'supplier': 'X'}})
+
+    def test_query_invoice_zero_resultados_inclui_filtros_e_ressalva(self):
+        import consultar_intersig as reader
+
+        bounds = type('Rect', (), {'left': 0, 'right': 200})()
+        with (patch.object(reader, 'ready_menu', return_value=1),
+              patch.object(reader, 'forms', return_value=[2]),
+              patch.object(reader, 'choose_radio'),
+              patch.object(reader, 'ensure_all_branches'),
+              patch.object(reader, 'children', side_effect=[[3], [4]]),
+              patch.object(reader, 'rect', return_value=bounds),
+              patch.object(reader.u, 'IsWindowEnabled', return_value=True),
+              patch.object(reader, 'search_order_list', return_value=[]),
+              patch.object(reader, 'read_invoice_orders', return_value=[])):
+            with self.assertRaisesRegex(
+                ConsultaIncompleta,
+                r'Nenhum pedido apareceu com os filtros usados.*Razão Social e Fantasia.*Isso não prova que o pedido não existe',
+            ):
+                query_invoice(dict(supplier='Fornecedor Teste', cnpj='12345678000111', key='teste'))
 
 
 PILOT_XML = None
