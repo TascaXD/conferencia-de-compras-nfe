@@ -1,7 +1,7 @@
 """Apresentação da conferência no padrão visual do Fotos por SKU."""
 from pathlib import Path
 import tkinter as tk
-from tkinter import ttk
+from tkinter import messagebox, ttk
 
 BACKGROUND = '#f1f1f2'
 INK = '#19191c'
@@ -75,15 +75,19 @@ class PurchaseView:
         style.configure('Search.Horizontal.TProgressbar', background=ACCENT, troughcolor=LINE,
                         borderwidth=0, thickness=3)
         self.progress = ttk.Progressbar(main, mode='indeterminate', style='Search.Horizontal.TProgressbar')
-        self.section = tk.Label(main, text='Resultado da conferência', bg=BACKGROUND, fg=INK,
+        self.section_bar = tk.Frame(main, bg=BACKGROUND)
+        self.section_bar.pack(fill='x', pady=(18, 10))
+        self.section = tk.Label(self.section_bar, text='Resultado da conferência', bg=BACKGROUND, fg=INK,
                                 font=(BOLD, 15), anchor='w')
-        self.section.pack(fill='x', pady=(18, 10))
+        self.section.pack(side='left', fill='x', expand=True)
+        self.copy_button = ttk.Button(self.section_bar, text='Copiar resultado', command=self.copy_result,
+                                     style='Secondary.TButton')
         self.empty = tk.Canvas(main, bg=BACKGROUND, height=155, highlightthickness=0)
         self.empty.pack(fill='x')
         self.empty.bind('<Configure>', self.draw_empty)
         self.pane = tk.Frame(main, bg=BACKGROUND)
         self.text = tk.Text(self.pane, wrap='word', relief='flat', highlightthickness=0, borderwidth=0,
-                            background=BACKGROUND, font=('Segoe UI', 11), cursor='arrow')
+                            background=BACKGROUND, font=('Segoe UI', 11), cursor='xterm')
         scroll = ttk.Scrollbar(self.pane, command=self.text.yview)
         self.text.configure(yscrollcommand=scroll.set)
         scroll.pack(side='right', fill='y')
@@ -111,16 +115,32 @@ class PurchaseView:
         canvas.create_text(x, 100, text='Os pedidos e as diferenças vão aparecer aqui.',
                            fill=MUTED, font=('Segoe UI', 11))
 
+    def copy_result(self):
+        body = self.text.get('1.0', 'end-1c').rstrip()
+        content = self.title.cget('text') + '\n\n' + body
+        try:
+            self.text.clipboard_clear()
+            self.text.clipboard_append(content)
+        except tk.TclError:
+            messagebox.showerror('Área de transferência', 'O Windows não permitiu copiar o resultado.',
+                                 parent=self.text.winfo_toplevel())
+            return
+        self.copy_button.configure(text='Copiado')
+
     def render(self, blocks, invoice, busy):
         self.empty.pack_forget()
         self.pane.pack(fill='both', expand=True)
         self.resume_button.pack_forget()
         self.cancel_button.pack_forget()
+        self.copy_button.pack_forget()
+        self.copy_button.configure(text='Copiar resultado')
+        if not busy:
+            self.copy_button.pack(side='right')
         self.progress.stop()
         self.progress.pack_forget()
         if busy:
             self.cancel_button.pack(side='right', padx=(0, 10))
-            self.progress.pack(fill='x', before=self.section)
+            self.progress.pack(fill='x', before=self.section_bar)
             self.progress.start(15)
         elif invoice:
             self.resume_button.pack(side='right', padx=(0, 10))

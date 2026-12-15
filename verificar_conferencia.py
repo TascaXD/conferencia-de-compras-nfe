@@ -108,6 +108,18 @@ class PrioridadeDePedidosTests(unittest.TestCase):
                     captured = read_invoice_orders(invoice, entries, 1, 2, 3, 'FORNECEDOR')
                 self.assertEqual([order['id'] for order in captured], ['11', '12'])
 
+    def test_leitor_inicia_com_python_isolado(self):
+        import sys
+        from subprocess import run
+
+        with TemporaryDirectory() as temp:
+            result = Path(temp) / 'resultado.json'
+            reader = Path(__file__).with_name('consultar_intersig.py')
+            process = run([sys.executable, '-I', '-B', '-X', 'utf8', str(reader), '1', '{}', str(result)],
+                          capture_output=True, text=True, timeout=15)
+            self.assertEqual(process.returncode, 0, process.stderr)
+            self.assertIn('error', json.loads(result.read_text(encoding='utf-8')))
+
     def test_xml_longo_ultrapassa_otimizacao_sem_estourar_canal_do_leitor(self):
         product = dict(gtin=GTIN, code='1234', name='Componente ' + 'X' * 100)
         invoice = dict(items=[product])

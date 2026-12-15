@@ -26,6 +26,10 @@ import time
 from decimal import Decimal
 from xml.etree import ElementTree as ET
 from PIL import Image
+
+if __name__ == '__main__':
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+
 from importar_pedidos import DESTINATION_BRANCHES, destination_branch
 
 class ConsultaIncompleta(Exception):
@@ -980,7 +984,6 @@ def order_source(invoice, captured, search_error):
 
 
 if __name__=='__main__':
-    sys.path.insert(0, str(Path(__file__).resolve().parent))
     PROCESS=int(sys.argv[1])
     try:result={'source':query_invoice(json.loads(sys.argv[2]))}
     except PermissaoLeitor:result={'admin_required':True}

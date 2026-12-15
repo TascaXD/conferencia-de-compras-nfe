@@ -933,9 +933,10 @@ def live_source(invoice, cancel=None, on_progress=None):
         result.touch()
         if cancel is not None and cancel.is_set():
             raise ValueError('Consulta cancelada.')
-        reader = [sys.executable, '-I', '-B', str(ROOT / 'consultar_intersig.py'),
+        reader = [sys.executable, '-I', '-B', '-X', 'utf8', str(ROOT / 'consultar_intersig.py'),
                   str(pid), json.dumps(request["invoice"], ensure_ascii=True), str(result)]
-        with subprocess.Popen(reader, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        errors = Path(directory) / 'leitor.log'
+        with errors.open('wb') as stderr, subprocess.Popen(reader, stdout=subprocess.DEVNULL, stderr=stderr,
                               creationflags=subprocess.CREATE_NO_WINDOW) as worker:
             deadline = monotonic() + 120
             while True:
@@ -950,7 +951,9 @@ def live_source(invoice, cancel=None, on_progress=None):
                         raise ValueError('Consulta cancelada.' if stopped else
                                          'Tempo limite atingido. Verifique o Intersig e tente novamente.')
         if worker.returncode or not result.stat().st_size:
-            raise ValueError('A consulta falhou. Verifique a sessão do Intersig e tente novamente.')
+            lines = errors.read_text(encoding='utf-8', errors='replace').strip().splitlines()
+            detail = lines[-1][:240] if lines else f'código de saída {worker.returncode}, sem resposta do leitor'
+            raise ValueError(f'O leitor do Intersig encerrou sem concluir a consulta. Detalhe: {detail}.')
         data = json.loads(result.read_text(encoding='utf-8'))
         if data.get('admin_required'):
             from autorizacao_leitor import consulta_autorizada
