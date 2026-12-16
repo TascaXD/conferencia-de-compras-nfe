@@ -10,11 +10,11 @@ MODEL_TOKEN = r'[A-Z0-9]+(?:[._/-]+[A-Z0-9]+)*'
 STRUCTURED_PART_NUMBER = re.compile(r'(?<![\d./-])(?:\d{3}-\d{6}|\d{6,8}-\d{2})(?![\d./-])')
 SPECIFICATION_TOKEN = re.compile(
     r'(?:'
-    r'(?:RTX|GTX|RX|GT)[-.\s]?\d{3,4}(?:\s*(?:TI|SUPER|XT|XTX))?|'
+    r'(?:RTX|GTX|RX|GT)[-.\s]?\d{3,4}(?:\s*(?:TI|SUPER|XT|XTX))?|\d{4}XTX?|'
     r'WIN(?:DOWS)?[-.]?\d+(?:[-.]?(?:PRO|HOME|SL))?|WIND\d+(?:[-.]?(?:PRO|HOME))?|'
     r'IR[-._]?\d+M|LGA[-.]?\d+|AM[45]|I[3579](?:/I[3579])+|'
     r'CAT[567][AE]?(?:/CAT[567][AE]?)+|\d+(?:[.,]\d+)?[KMGT]B/\d+(?:[.,]\d+)?[KMGT]B|'
-    r'NBR[-.]?\d{4,5}|RS[-.]?232|RS[-.]?485|'
+    r'NBR[-.]?\d{4,5}|RS[-.]?232|RS[-.]?485|\d{1,2}AWG|G[-.]?65[27][A-Z0-9]*|'
     r'\d+(?:[.,]\d+)?X\d+(?:[.,]\d+)?(?:X\d+(?:[.,]\d+)?)?(?:MM|CM|M)?|'
     r'\d+[.,]\d+-\d+(?:[.,]\d+)?MM|\d+[.,]\d+M|'
     r'\d+(?:MT/S|RPM|DPI|DB|ML)|80PLUS|H\.26[45]\+?|1D/2D|RJ-?45(?:/USB)?|T568A/B|'
@@ -367,10 +367,12 @@ def fiber_counts(name):
 
 def screen_inches(name):
     upper = name.upper()
-    inches = {Decimal(v.replace(',', '.')) for v in re.findall(r'\b(\d{2}(?:[.,]\d)?)\s*(?:"|\'\'|POL(?:EGADAS?)?\b)', upper)}
+    inches = {Decimal(v.replace(',', '.'))
+              for v in re.findall(r'\b(\d{2}(?:[.,]\d)?)\s*(?:["”″“]|\'\'|[’\']|POL(?:EGADAS?)?\b)', upper)}
     if not inches and re.search(r'\b(?:TV|TELEVISOR|SMART\s+TV|MONITOR)\b', upper):
-        inches = {Decimal(v) for v in re.findall(
-            r'\b(20|22|2[479]|32|34|39|40|42|43|48|49|50|55|58|60|65|70|75|77|85|86|98)\b(?!\s*HZ\b)', upper
+        inches = {Decimal(v.replace(',', '.')) for v in re.findall(
+            r'\b(15[.,]6|19[.,]5|21[.,]5|23[.,]6|23[.,]8|24[.,]5|31[.,]5|'
+            r'20|22|2[479]|32|34|39|40|42|43|48|49|50|55|58|60|65|70|75|77|85|86|98)\b(?!\s*HZ\b)', upper
         )}
     return inches
 
@@ -513,6 +515,8 @@ def explicit_variants(name):
         cleaned_for_colors = re.sub(r'\b(WESTERN\s+DIGITAL\s+)(?:BLUE|GREEN|RED|BLACK|PURPLE|GOLD)(?:\s+(?:PRO|PLUS))?\b', r'\1', cleaned_for_colors)
         cleaned_for_colors = re.sub(r'\b(?:BLUE|GREEN|RED|BLACK|PURPLE)(?=\s+(?:SATA|NVME|WD\d))', ' ', cleaned_for_colors)
         cleaned_for_colors = re.sub(r'\b(SATA|NVME|WD\d\w*)\s+(?:BLUE|GREEN|RED|BLACK|PURPLE)\b', r'\1 ', cleaned_for_colors)
+        if re.search(r'\b(?:WESTERN\s+DIGITAL|WD)\b', cleaned_for_colors) and re.search(r'\b(?:HD|HDD|SSD|SATA|NVME)\b', cleaned_for_colors):
+            cleaned_for_colors = re.sub(r'\b(?:BLUE|GREEN|RED|BLACK|PURPLE|GOLD)\b', ' ', cleaned_for_colors)
     qualified_pt = r'\b(MAGENTA|CIANO|CYAN|AZUL|VERDE|AMAREL[OA]|CINZA)\s+(CLAR[OA]|ESCUR[OA]|LIGHT|PHOTO)\b'
     for color, qualifier in re.findall(qualified_pt, cleaned_for_colors):
         base = COLOR_ALIASES.get(color, color)
@@ -647,7 +651,12 @@ def product_conflicts(item, row, same_barcode=False, validated_model='', supplie
         f_wifi = {m[0]: (m[1] or '') for m in re.findall(wifi_pattern, fiscal)}
         o_wifi = {m[0]: (m[1] or '') for m in re.findall(wifi_pattern, ordered)}
         for base in f_wifi.keys() & o_wifi.keys():
-            if f_wifi[base] != o_wifi[base]:
+            f_suf, o_suf = f_wifi[base], o_wifi[base]
+            if f_suf != o_suf:
+                if f_suf and not o_suf and re.search(rf'\b{re.escape(f_suf)}\b', ordered):
+                    continue
+                if o_suf and not f_suf and re.search(rf'\b{re.escape(o_suf)}\b', fiscal):
+                    continue
                 has_model_conflict = True
                 break
     if has_model_conflict:

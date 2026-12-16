@@ -46,7 +46,14 @@ def query_terms(description):
 
 def read_invoice(path):
     root = ET.parse(path).getroot()
-    info = root if root.tag.rsplit('}', 1)[-1] == 'infNFe' else root.find('.//{*}infNFe')
+    root_tag = root.tag.rsplit('}', 1)[-1]
+    if root_tag in {'cteProc', 'CTe', 'infCte'} or root.find('.//{*}infCte') is not None:
+        raise ValueError('O XML selecionado é um CT-e (conhecimento de transporte), não uma NF-e.')
+    info = (
+        root if root_tag == 'infNFe'
+        else root.find('.//{*}NFe/{*}infNFe')
+        or next((el for el in root.findall('.//{*}infNFe') if el.get('Id', '').startswith('NFe')), None)
+    )
     if info is None:
         raise ValueError('O XML selecionado não contém uma NF-e.')
     value = lambda field: info.findtext(field, default='')
@@ -163,7 +170,11 @@ def unit_key(value):
     value = str(value or '').strip().upper()
     if pack_unit(value):
         return pack_unit(value)
-    return 'UN' if value in {'UN', 'UND', 'UNID', 'PC', 'PCA', 'PÇA'} else value
+    if value in {'UN', 'UND', 'UNID', 'UNIDADE', 'PC', 'PCA', 'PÇA', 'PÇ'}:
+        return 'UN'
+    if value in {'M', 'MT', 'MTS', 'METRO', 'METROS'}:
+        return 'MT'
+    return value
 
 
 def group_order_items(items):

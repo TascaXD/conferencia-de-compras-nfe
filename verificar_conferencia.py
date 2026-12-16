@@ -2625,6 +2625,101 @@ class BlindagemV31Tests(unittest.TestCase):
             self.assertEqual(origem.pids_por_janela_intersig(3), [777])
 
 
+class BlindagemV32Tests(unittest.TestCase):
+    def test_wifi_variante_em_outra_posicao_nao_gera_falso_conflito(self):
+        invoice = {
+            'key': '1' * 44,
+            'number': '913636',
+            'supplier': 'FORNECEDOR',
+            'cnpj': '12345678000111',
+            'recipient': '04912543000306',
+            'items': [dict(
+                line='1',
+                code='T3U-MINI',
+                name='Adaptador USB TP-Link Archer T3U MINI AC1300 Wireless Dual Band (Ver. 1.0)',
+                gtin=GTIN,
+                qty=Decimal(1),
+                unit='UN',
+            )],
+        }
+        source = {
+            'invoice_key': invoice['key'],
+            'supplier_cnpj': invoice['cnpj'],
+            'complete': True,
+            'orders': [{
+                'id': '913636',
+                'branch': 'FILIAL SC',
+                'supplier_cnpj': invoice['cnpj'],
+                'items': [dict(
+                    sku='031055',
+                    gtin=GTIN,
+                    reference='T3U MINI',
+                    name='Adaptador Wireless USB Tp-Link Archer T3U AC1300 mini dual band',
+                    unit='UND',
+                    qty='1.00',
+                )],
+            }],
+        }
+        rows, _, _, _ = evaluate(invoice, source)
+        self.assertEqual(rows[0][2], 'Vinculado ao pedido 913636')
+        rendered = '\n'.join(t for _, t in summary_report(invoice, source))
+        self.assertIn('Tudo certo.', rendered)
+
+    def test_rejeita_xml_cte_mesmo_com_infdoc_infnfe(self):
+        cte_xml = (
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            '<cteProc xmlns="http://www.portalfiscal.inf.br/cte">'
+            '<CTe><infCte Id="CTe123">'
+            '<infDoc><infNFe><chave>11111111111111111111111111111111111111111111</chave></infNFe></infDoc>'
+            '</infCte></CTe></cteProc>'
+        )
+        with TemporaryDirectory() as temp:
+            path = Path(temp) / '35261148740351008220570000067735221221316019-cte.xml'
+            path.write_text(cte_xml, encoding='utf-8')
+            with self.assertRaisesRegex(ValueError, 'CT-e'):
+                read_invoice(path)
+
+    def test_search_plan_ignora_brasil_e_prioriza_palavras_maiores_que_sigla_2_letras(self):
+        from consultar_intersig import search_plan, search_terms
+
+        self.assertEqual(search_terms('NGC BRASIL LTDA'), ['NGC'])
+        self.assertEqual(search_terms('TS SHARA TECNOLOGIA DE SISTEMAS LTDA'), ['SHARA', 'TS'])
+        plan = search_plan({
+            'supplier': 'TS SHARA TECNOLOGIA DE SISTEMAS LTDA',
+            'fantasy': 'TS SHARA',
+        })
+        self.assertEqual(plan[0], ('Razão Social', 'SHARA'))
+        self.assertEqual(plan[1], ('Fantasia', 'SHARA'))
+
+    def test_especificacoes_awg_fibra_gpu_e_unit_key_pc_metro(self):
+        from conferencia import unit_key
+        from identidade_produto import model_tokens
+
+        for token in ('26AWG', 'G-652D', 'G657A1', '6800XT', '7900XTX'):
+            self.assertEqual(model_tokens(f'PRODUTO {token}'), set(), token)
+
+        self.assertEqual(unit_key('PÇ'), 'UN')
+        self.assertEqual(unit_key('UNIDADE'), 'UN')
+        self.assertEqual(unit_key('M'), 'MT')
+        self.assertEqual(unit_key('MTS'), 'MT')
+        self.assertEqual(unit_key('METRO'), 'MT')
+        self.assertEqual(unit_key('METROS'), 'MT')
+
+    def test_western_digital_gold_e_screen_inches_tipograficas_sem_aspas(self):
+        from identidade_produto import product_conflicts, screen_inches
+
+        self.assertEqual(
+            product_conflicts(
+                {'code': 'WD1', 'name': 'HD WESTERN DIGITAL SATA GOLD 4TB', 'unit': 'UN'},
+                {'sku': '001', 'name': 'HD 4TB WD4003FRYZ', 'unit': 'UND', 'reference': 'WD1'},
+                same_barcode=True,
+            ),
+            [],
+        )
+        self.assertEqual(screen_inches('MONITOR 23,8 DELL FULL HD'), {Decimal('23.8')})
+        self.assertEqual(screen_inches('MONITOR 21,5” FULL HD'), {Decimal('21.5')})
+
+
 PILOT_XML = None
 
 

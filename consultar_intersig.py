@@ -1154,7 +1154,7 @@ GENERIC_SUPPLIER_WORDS = frozenset({
     'COMERCIO', 'COMERCIAL', 'DISTRIBUIDORA', 'DISTRIBUIDOR', 'DISTRIBUICAO',
     'INDUSTRIA', 'INDUSTRIAL', 'IND', 'COM', 'IMPORTADORA', 'IMPORTACAO',
     'EXPORTADORA', 'EXPORTACAO', 'IMP', 'EXP', 'SERVICOS', 'SERVICO',
-    'PRODUTOS', 'EQUIPAMENTOS', 'TECNOLOGIA', 'SOLUCOES', 'SISTEMAS',
+    'PRODUTOS', 'EQUIPAMENTOS', 'TECNOLOGIA', 'SOLUCOES', 'SISTEMAS', 'BRASIL',
     'LTDA', 'EIRELI', 'ME', 'EPP', 'SA', 'S', 'A', 'CIA', 'SS', 'SLU',
     'DE', 'DO', 'DA', 'DOS', 'DAS', 'E', 'EM', 'NO', 'NA', 'NOS', 'NAS', 'PARA', 'POR',
 })
@@ -1163,7 +1163,10 @@ GENERIC_SUPPLIER_WORDS = frozenset({
 def search_terms(name):
     words = [word for word in clean(name or '').split()
              if len(word) > 1 and word not in GENERIC_SUPPLIER_WORDS]
-    return list(dict.fromkeys(words))
+    unique = list(dict.fromkeys(words))
+    longer = [word for word in unique if len(word) >= 3]
+    shorter = [word for word in unique if len(word) < 3]
+    return longer + shorter
 
 
 def search_plan(invoice):
