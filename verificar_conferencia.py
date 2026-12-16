@@ -549,7 +549,7 @@ class ConferenciaTests(unittest.TestCase):
     def test_resumo_separa_saldo_em_aberto_e_quantidade_correta(self):
         self.assertIn('Deixar em aberto · 3 UN do SKU 000001', self.summary())
         self.item['qty'] = Decimal(10)
-        self.assertIn('Quantidades conferem.', self.summary())
+        self.assertIn('Tudo certo.', self.summary())
 
     def test_resumo_distingue_nenhum_pedido_de_pedido_sem_vinculo(self):
         self.row['gtin'] = OTHER_GTIN
@@ -735,18 +735,18 @@ class ConferenciaTests(unittest.TestCase):
     def test_modelos_sem_codigo_de_barras_por_referencia_ou_descricao(self):
         self.item.update(gtin='', qty=Decimal(10), code='AB-2450', name='Adaptador portátil')
         self.row.update(gtin='', reference='AB-2450')
-        self.assertIn('Quantidades conferem', self.summary())
+        self.assertIn('Tudo certo.', self.summary())
         self.assertIn('modelo ou referência exata em comum', self.display())
         self.row.update(reference='', name='Adaptador modelo AB-2450 sem cabo')
         self.item.update(code='FORNEC-99', name='Adaptador portátil AB-2450')
-        self.assertIn('Quantidades conferem', self.summary())
+        self.assertIn('Tudo certo.', self.summary())
         for name in ('Adaptador portátil X-AB-2450-PLUS', 'Adaptador portátil USB30'):
             self.item['name'] = name
-            self.assertNotIn('Quantidades conferem', self.summary())
+            self.assertNotIn('Tudo certo.', self.summary())
         self.item['name'] = 'Adaptador portátil AB-2450'
         self.order['items'].append(dict(self.row, sku='000002'))
         self.assertIn('Verificar SKU', self.summary())
-        self.assertNotIn('Quantidades conferem', self.summary())
+        self.assertNotIn('Tudo certo.', self.summary())
 
     def test_modelo_da_fonte_vincula_codigo_do_fornecedor_sem_codigo_de_barras(self):
         self.invoice['cnpj'] = self.source['supplier_cnpj'] = '09453343000186'
@@ -754,14 +754,14 @@ class ConferenciaTests(unittest.TestCase):
                          name='FONTE COMPATIVEL COM ACER 19V 3.42A PINO 5.5MM*1.7MM')
         self.row.update(sku='006854', gtin='7898494101029', qty='50', unit='UND',
                         name='FONTE COMPATIVEL NOTEBOOK ACER 3,424 -FT0012')
-        self.assertIn('Quantidades conferem', self.summary())
+        self.assertIn('Tudo certo.', self.summary())
         self.assertIn('NF-e FT0012GT · pedido FT0012 · sem GT no pedido', self.summary())
         self.assertIn('modelo FT0012 associado ao código do fornecedor', self.display())
         self.item['code'] = 'FT0013GT'
-        self.assertNotIn('Quantidades conferem', self.summary())
+        self.assertNotIn('Tudo certo.', self.summary())
         self.item['code'] = 'FT0012GT'
         self.row['name'] += '0'
-        self.assertNotIn('Quantidades conferem', self.summary())
+        self.assertNotIn('Tudo certo.', self.summary())
 
     def test_modelos_com_sufixo_aparecem_sem_confirmar_variante(self):
         self.item.update(code='AB2450-PRO', name='Peça', gtin='')
@@ -811,7 +811,7 @@ class ConferenciaTests(unittest.TestCase):
             with self.subTest(fiscal=fiscal):
                 self.item.update(code='AB2450', name=fiscal, gtin='', qty=Decimal(10))
                 self.row.update(reference='AB2450', name=ordered, gtin='')
-                self.assertIn('Quantidades conferem', self.summary())
+                self.assertIn('Tudo certo.', self.summary())
 
     def test_tres_destinatarios_e_quatro_empresas_do_pedido(self):
         companies = {'04912543000136': 'MATRIZ', '04912543000217': 'CORPORATIVO',
@@ -881,7 +881,7 @@ class ConferenciaTests(unittest.TestCase):
             self.row.update(name='CONECTOR AB2450 ' + ordered.format(10), gtin=barcode,
                             reference='AB2450', unit='CX')
             rendered = self.summary()
-            expected = 'embalagem' if size == 5 else ('Quantidades conferem' if qty == 10 else 'Ajustar quantidade')
+            expected = 'embalagem' if size == 5 else ('Tudo certo.' if qty == 10 else 'Ajustar quantidade')
             if expected not in rendered or bool(self.evaluate()[1]) != (qty == 15 and size == 10):
                 failures.append((self.item['name'], self.row['name'], qty, rendered))
         self.assertEqual(len(failures), 0, failures[:1])
@@ -904,10 +904,10 @@ class ConferenciaTests(unittest.TestCase):
                     for i, (name, code, qty) in enumerate(zip(names, codes, (4, 6)), 1)]
             self.invoice['items'] = rows[::-1] if reverse else rows
             self.assertIn('Verificar SKU', self.summary())
-            self.assertNotRegex(self.summary(), 'Ajustar quantidade|Deixar em aberto|Quantidades conferem')
+            self.assertNotRegex(self.summary(), 'Ajustar quantidade|Deixar em aberto|Quantidades conferem|Tudo certo')
             self.assertFalse(self.evaluate()[1])
             rows[1]['name'] = rows[0]['name']
-            self.assertIn('Quantidades conferem', self.summary())
+            self.assertIn('Tudo certo.', self.summary())
 
     def test_conflito_de_ssd_preserva_outro_sku_confirmado(self):
         self.row.update(name='NOTEBOOK AB2450', reference='AB2450', gtin='')
@@ -968,7 +968,7 @@ class ConferenciaTests(unittest.TestCase):
         self.invoice['items'] = [dict(self.item, line=str(i + 1), name='MOUSE AB2450 PRETO', qty=Decimal(1))
                                  for i in range(120)]
         self.item['name'] = 'MOUSE AB2450'
-        self.assertIn('Quantidades conferem', self.summary())
+        self.assertIn('Tudo certo.', self.summary())
         self.invoice['items'][-1]['name'] = 'MOUSE AB2450 BRANCO'
         self.assertIn('Verificar SKU', self.summary())
 
@@ -981,7 +981,7 @@ class ConferenciaTests(unittest.TestCase):
             self.assertNotIn('Quantidades conferem', self.summary())
         self.item.update(name='CONECTOR AB2450 CX/10', code='AB2450', qty=Decimal(10))
         self.row.update(name='CONECTOR AB2450 CX/10', reference='AB2450')
-        self.assertIn('Quantidades conferem', self.summary())
+        self.assertIn('Tudo certo.', self.summary())
         self.item.update(name='CONECTOR AB2450 CX/5', qty=Decimal(4))
         self.invoice['items'].append(dict(self.item, line='2', qty=Decimal(6), name=self.row['name']))
         self.assertNotRegex(self.summary(), 'Ajustar quantidade|Deixar em aberto|Quantidades conferem')
@@ -1029,7 +1029,7 @@ class ConferenciaTests(unittest.TestCase):
         self.invoice['cnpj'] = self.source['supplier_cnpj'] = '09453343000186'
         self.item.update(code='FT0012GT', gtin='', name='FONTE NOTEBOOK ACER FT0012GT', qty=Decimal(10))
         self.row.update(sku='006854', gtin='', reference='FT0012', name='FONTE NOTEBOOK ACER -FT0012')
-        self.assertIn('Quantidades conferem', self.summary())
+        self.assertIn('Tudo certo.', self.summary())
         self.assertIn('sem GT no pedido', self.summary())
 
     def test_modelo_de_equipamento_nao_identifica_acessorio(self):
@@ -1052,7 +1052,7 @@ class ConferenciaTests(unittest.TestCase):
     def test_fontes_equivalentes_com_descricoes_diferentes(self):
         self.item.update(code='FT1234', gtin='', name='Fonte compatível com notebook ACER', qty=Decimal(10))
         self.row.update(reference='FT1234', gtin='', name='FONTE PARA NOTEBOOK ACER')
-        self.assertIn('Quantidades conferem', self.summary())
+        self.assertIn('Tudo certo.', self.summary())
         self.assertIn('Vinculado', self.evaluate()[0][0][2])
 
     def test_modelo_na_descricao_prevalece_sobre_codigo_igual(self):
@@ -1073,7 +1073,7 @@ class ConferenciaTests(unittest.TestCase):
     def test_mesmo_modelo_com_abreviacao_e_acentos(self):
         self.item.update(code='AB2450', gtin='', name='Módulo de alimentação AB2450', qty=Decimal(10))
         self.row.update(reference='AB2450', gtin='', name='MOD ALIMENTACAO AB2450')
-        self.assertIn('Quantidades conferem', self.summary())
+        self.assertIn('Tudo certo.', self.summary())
         self.assertNotIn('Conferir modelo', self.summary())
 
     def test_modelo_com_sufixo_separado_por_espaco_bloqueia_ajuste(self):
@@ -1239,7 +1239,7 @@ class EstabelecimentoTests(unittest.TestCase):
         self.source['orders'].append(confirmed)
         rendered = self.display()
         self.assertIn('Pedido 200', rendered)
-        self.assertIn('Quantidades conferem', rendered)
+        self.assertIn('Tudo certo.', rendered)
         self.assertNotIn('Pedido 100', rendered)
         self.assertFalse(evaluate(self.invoice, self.source)[1])
 
@@ -1789,7 +1789,7 @@ class AuditoriaF7ERobustezTests(unittest.TestCase):
             }
             rendered = '\n'.join(line for _, line in summary_report(invoice, source))
             self.assertIn('Pedido 97230 · FILIAL SC', rendered)
-            self.assertIn('Quantidades conferem.', rendered)
+            self.assertIn('Tudo certo.', rendered)
             self.assertNotIn('unidade ausente', rendered)
 
         g2 = Image.open(p97193).convert('RGB').crop((153, 126, 1212, 518))

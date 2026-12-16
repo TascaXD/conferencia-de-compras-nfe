@@ -210,7 +210,7 @@ class PurchaseView:
                 continue
             if tag == 'heading' and self.text.compare('end-1c', '>', '1.0'):
                 self.text.insert('end', '\n', 'gap')
-            if line == 'Quantidades conferem.':
+            if line in ('Tudo certo.', 'Quantidades conferem.'):
                 tag = 'success'
             elif line.startswith('Conferir modelo'):
                 tag = 'warning'

@@ -931,7 +931,8 @@ def summary_report(invoice, source):
             blocks.append(('action', 'Revisar linhas diferentes no pedido · SKU ' + ', '.join(repeated) + '.'))
         if not pending and not unmatched and not invalid_gtins and not repeated and units_complete and not any(
                 action[2] for action in order_actions):
-            blocks.append(('body', 'Quantidades conferem.'))
+            success_msg = 'Tudo certo.' if (not order_actions and not warnings) else 'Quantidades conferem.'
+            blocks.append(('body', success_msg))
         elif not units_complete and not pending:
             blocks.append(('action', 'Verificar unidade dos produtos sem unidade informada no pedido.'))
 
