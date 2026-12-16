@@ -19,7 +19,7 @@ HASHES = 'hashes_versao.json'
 ARQUIVOS_NOVOS = {'interface_compras.py', 'syma-logo.webp', 'identidade_produto.py'}
 ARQUIVOS_MINIMOS = (
     'python/python.exe', 'python/pythonw.exe', 'python/python314._pth', 'python/python314.dll',
-    'conferencia.py', 'consultar_intersig.py', 'importar_pedidos.py', 'origem_intersig.py',
+    'conferencia.py', 'consultar_intersig.py', 'diagnostico.py', 'importar_pedidos.py', 'origem_intersig.py',
     'autorizacao_leitor.py', 'sessao_intersig.py', 'canal_leitor.py',
 )
 

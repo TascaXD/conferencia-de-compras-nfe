@@ -139,7 +139,8 @@ class PrioridadeDePedidosTests(unittest.TestCase):
         bounds = type('Rect', (), {'left': 0, 'right': 100})()
         entries = [(0, '12345', 'FILIAL SC', None)]
         first_entries = [(0, '54321', 'Matriz', None)] if first else []
-        order = dict(id='12345', supplier_cnpj='12345678000111', branch='FILIAL SC', items=[{'sku': '000001'}])
+        order = dict(id='12345', supplier_cnpj='12345678000111', branch='FILIAL SC',
+                     items=[{'sku': '000001', 'gtin': GTIN, 'name': 'ITEM TESTE'}])
         with (patch.object(reader, 'ready_menu', return_value=1),
               patch.object(reader, 'forms', return_value=[2]),
               patch.object(reader, 'choose_radio') as radio,
@@ -149,7 +150,10 @@ class PrioridadeDePedidosTests(unittest.TestCase):
               patch.object(reader.u, 'IsWindowEnabled', return_value=True),
               patch.object(reader, 'search_order_list', side_effect=[first_entries, entries]) as search,
               patch.object(reader, 'read_invoice_orders', side_effect=[first, [order]]) as verify):
-            source = query_invoice(dict(supplier='Fornecedor Teste', cnpj='12345678000111', key='teste'))
+            source = query_invoice(dict(
+                supplier='Fornecedor Teste', cnpj='12345678000111', key='teste',
+                products=[{'gtin': GTIN, 'code': 'P1', 'name': 'ITEM TESTE'}],
+            ))
             self.assertEqual(source['orders'], [order])
             self.assertEqual(source['related_orders'], first)
             self.assertEqual([call.args[1] for call in radio.call_args_list], ['Pedidos', 'Razão Social', 'Fantasia'])
@@ -1945,7 +1949,7 @@ class AuditoriaF7ERobustezTests(unittest.TestCase):
               patch.object(reader, 'search_order_list', side_effect=[[(0, '102', 'FILIAL SC', None)],
                                                                      [(0, '102', 'FILIAL SC', None)]]),
               patch.object(reader, 'read_invoice_orders', side_effect=[[valid_102], [broken_102]])):
-            source_dup = query_invoice({**invoice, 'products': []})
+            source_dup = query_invoice({**invoice, 'supplier': 'ALFA', 'fantasy': 'BETA', 'products': []})
         self.assertEqual(source_dup['orders'][0]['items'], valid_102['items'])
         self.assertNotIn('items_error', source_dup['orders'][0])
 
@@ -2080,6 +2084,150 @@ class AuditoriaF7ERobustezTests(unittest.TestCase):
             self.assertFalse(view._progress_running)
         finally:
             root.destroy()
+
+    def test_nfe_19111_camera_hikvision_sem_gtin_e_homografo_estrito(self):
+        invoice = {
+            'key': '43261236131006000145550010000191114394041693',
+            'number': '19111',
+            'supplier': 'RBR SECURITY COMERCIO DE EQUIPAMENTOS',
+            'fantasy': 'TECLINE PORTO ALEGRE',
+            'cnpj': '36131006000145',
+            'recipient': '04912543000306',
+            'items': [dict(
+                line='1',
+                code='DS-2CD2121G0-IS',
+                name='DS-2CD2121G0-IS CAMERA DE VIDEO IP HIKVISION',
+                gtin='SEM GTIN',
+                qty=Decimal(2),
+                unit='UN',
+                order='10516',
+            )],
+        }
+        order_row = dict(
+            sku='034510',
+            barcode='',
+            gtin='',
+            reference='DS-2CD2121G',
+            name='CAMERA IP HIKVISION MINIDOME 2 MP IR30M DS-2CD2121GO-1S 2.8MM',
+            unit='UND',
+            qty='2.00',
+        )
+        source = {
+            'invoice_key': invoice['key'],
+            'supplier_cnpj': invoice['cnpj'],
+            'complete': True,
+            'orders': [{'id': '97275', 'branch': 'FILIAL SC', 'supplier_cnpj': invoice['cnpj'], 'items': [order_row]}],
+        }
+        rows, actions, _, _ = evaluate(invoice, source)
+        self.assertEqual(rows[0][1], '034510')
+        self.assertEqual(rows[0][2], 'Vinculado ao pedido 97275')
+        self.assertFalse(actions)
+        rendered = '\n'.join(text for _, text in summary_report(invoice, source))
+        self.assertIn('Pedido 97275 · FILIAL SC', rendered)
+        self.assertNotIn('Verificar SKU', rendered)
+
+        from conferencia import related_products
+        rel = related_products(order_row, invoice['items'])
+        self.assertEqual(len(rel), 1)
+        self.assertFalse(rel[0][0].startswith('Verificar SKU'))
+
+    def test_diferencas_reais_de_modelo_e_modelos_curtos_continuam_bloqueando(self):
+        cases = [
+            ('CAMERA MODELO DS-2CD2121G0-IS', 'CAMERA DS-2CD2121G2-IS'),
+            ('CAMERA MODELO DS-2CD2121G0-IS', 'CAMERA DS-2CD2121G0-I'),
+            ('TV LG 65 65QNED70BSA', 'TV LG 65 65QNED70SSA'),
+            ('TV LG 55 55NU850BPSA', 'TV LG 55 55NU8508PSA'),
+            ('MONITOR AB2040', 'MONITOR AB2O40'),  # modelo curto (< 8 chars) não aceita homógrafo
+        ]
+        for idx, (fiscal_name, ordered_name) in enumerate(cases, 1):
+            with self.subTest(fiscal=fiscal_name, ordered=ordered_name):
+                invoice = {
+                    'key': '1' * 44,
+                    'number': str(idx),
+                    'supplier': 'FORNECEDOR',
+                    'cnpj': '12345678000111',
+                    'recipient': '04912543000306',
+                    'items': [dict(line='1', code=f'C{idx}', name=fiscal_name, gtin='', qty=Decimal(1), unit='UN')],
+                }
+                source = {
+                    'invoice_key': invoice['key'],
+                    'supplier_cnpj': invoice['cnpj'],
+                    'complete': True,
+                    'orders': [{
+                        'id': '500',
+                        'branch': 'FILIAL SC',
+                        'supplier_cnpj': invoice['cnpj'],
+                        'items': [dict(sku='000001', gtin='', reference='', name=ordered_name, unit='UN', qty='1.00')],
+                    }],
+                }
+                rendered = '\n'.join(text for _, text in summary_report(invoice, source))
+                self.assertNotIn('Tudo certo.', rendered)
+                self.assertRegex(rendered, 'Verificar SKU|Item não localizado nos pedidos consultados')
+
+    def test_search_covers_invoice_nao_para_sem_gtin_quando_primeiro_pedido_nao_cobre(self):
+        import consultar_intersig as reader
+
+        invoice_sem_gtin = {
+            'key': '1' * 44,
+            'supplier': 'ALFA COMERCIO',
+            'fantasy': 'BETA TECH',
+            'cnpj': '12345678000111',
+            'recipient': '04912543000306',
+            'items': [dict(line='1', code='DS-2CD2121G0-IS', name='CAMERA DS-2CD2121G0-IS',
+                           gtin='SEM GTIN', qty=Decimal(1), unit='UN')],
+        }
+        req = reader_request(123, invoice_sem_gtin)
+        self.assertIn('products', req['invoice'])
+
+        bounds = type('Rect', (), {'left': 0, 'right': 200})()
+        other_order = dict(id='101', supplier_cnpj='12345678000111', branch='FILIAL SC',
+                           items=[{'sku': '000002', 'gtin': '', 'name': 'OUTRO EQUIPAMENTO XYZ12345'}])
+        target_order = dict(id='97275', supplier_cnpj='12345678000111', branch='FILIAL SC',
+                            items=[{'sku': '034510', 'gtin': '', 'reference': 'DS-2CD2121G',
+                                    'name': 'CAMERA IP IR30M DS-2CD2121GO-1S 2.8MM'}])
+        with (patch.object(reader, 'ready_menu', return_value=1),
+              patch.object(reader, 'forms', return_value=[2]),
+              patch.object(reader, 'choose_radio'),
+              patch.object(reader, 'ensure_all_branches'),
+              patch.object(reader, 'children', side_effect=[[3], [4]]),
+              patch.object(reader, 'rect', return_value=bounds),
+              patch.object(reader.u, 'IsWindowEnabled', return_value=True),
+              patch.object(reader, 'search_order_list', side_effect=[
+                  [(0, '101', 'FILIAL SC', None)],
+                  [(0, '97275', 'FILIAL SC', None)],
+              ]) as search_mock,
+              patch.object(reader, 'read_invoice_orders', side_effect=[[other_order], [target_order]])):
+            source = query_invoice(req['invoice'])
+        self.assertEqual(search_mock.call_count, 2)
+        self.assertEqual([o['id'] for o in source['orders']], ['101', '97275'])
+
+    def test_especificacoes_fora_de_model_tokens_bitola_e_cor_apos_para(self):
+        from identidade_produto import model_tokens, product_conflicts
+
+        tokens = model_tokens('CAMERA IR30M 1080P 6500K 2000LM DS-2CD2121G0-IS')
+        self.assertEqual(tokens, {'DS-2CD2121G0-IS'})
+
+        self.assertEqual(
+            product_conflicts(
+                {'code': '1', 'name': 'CABO PP 3X2,5MM 10M', 'unit': 'RL'},
+                {'sku': '000001', 'name': 'CABO PP 10M', 'unit': 'RL', 'reference': ''},
+            ),
+            [],
+        )
+        self.assertIn(
+            'cor',
+            product_conflicts(
+                {'code': '1', 'name': 'CAPA PRETA PARA IPHONE BRANCO', 'unit': 'UN'},
+                {'sku': '000001', 'name': 'CAPA AZUL PARA IPHONE BRANCO', 'unit': 'UN', 'reference': ''},
+            ),
+        )
+        self.assertEqual(
+            product_conflicts(
+                {'code': '1', 'name': 'CAPA PRETA PARA IPHONE BRANCO', 'unit': 'UN'},
+                {'sku': '000001', 'name': 'CAPA PRETA', 'unit': 'UN', 'reference': ''},
+            ),
+            [],
+        )
 
 
 PILOT_XML = None

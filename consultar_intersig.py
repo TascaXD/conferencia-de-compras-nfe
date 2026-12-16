@@ -514,6 +514,10 @@ def recover_text_cell(image, bounds, initial, is_reference=False):
             reread = read_cell_grayscale(image, bounds, scale=3).strip()
         if reread:
             return reread
+    elif re.search(r'\b[A-Z0-9]{2,}-[A-Z0-9-]*[O1][A-Z0-9-]*\b', text.upper()):
+        reread = read_cell_grayscale(image, bounds, scale=3).strip()
+        if reread and not re.search(r"['!|;]|Ã", reread):
+            return reread
     return text
 
 
@@ -898,7 +902,9 @@ def branch_priority(branch, destination):
 
 
 def priority_orders_cover_invoice(products, orders, destination):
-    from identidade_produto import declared_product_models, own_model_tokens, product_conflicts
+    from identidade_produto import (
+        declared_product_models, is_strict_homoglyph_match, own_model_tokens, product_conflicts,
+    )
     from importar_pedidos import confirmed_description_reference, gtin
 
     if not isinstance(products, list) or not products:
@@ -921,12 +927,16 @@ def priority_orders_cover_invoice(products, orders, destination):
         else:
             item_models = own_model_tokens(product['name'])
             if item_models:
-                model_matches = [
-                    candidate for candidate in rows
-                    if not gtin(candidate.get('gtin'))
-                    and item_models <= (own_model_tokens(candidate.get('name', ''))
-                                        | declared_product_models(candidate))
-                ]
+                def _candidate_matches(candidate):
+                    if gtin(candidate.get('gtin')):
+                        return False
+                    candidate_models = own_model_tokens(candidate.get('name', '')) | declared_product_models(candidate)
+                    return all(
+                        fm in candidate_models or any(is_strict_homoglyph_match(fm, cm) for cm in candidate_models)
+                        for fm in item_models
+                    )
+
+                model_matches = [candidate for candidate in rows if _candidate_matches(candidate)]
                 if len(model_matches) == 1:
                     row = model_matches[0]
         if row is None:
@@ -952,13 +962,11 @@ def search_covers_invoice(invoice, found_orders):
         order for order in found_orders.values()
         if cnpj(order.get('supplier_cnpj')) == expected_cnpj and order['items'] and not order.get('items_error')
     ]
-    if not exact_orders:
+    if not exact_orders or not invoice.get('products'):
         return False
-    if invoice.get('products'):
-        return priority_orders_cover_invoice(
-            invoice['products'], exact_orders, destination_branch(invoice.get('recipient'))
-        )
-    return True
+    return priority_orders_cover_invoice(
+        invoice['products'], exact_orders, destination_branch(invoice.get('recipient'))
+    )
 
 
 def read_order_list(form, grid):

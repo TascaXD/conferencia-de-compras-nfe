@@ -7,7 +7,26 @@ from importar_pedidos import voltage_ranges
 
 
 MODEL_TOKEN = r'[A-Z0-9]+(?:[._/-]+[A-Z0-9]+)*'
-SPECIFICATION_TOKEN = re.compile(r'[0-9]+(?:[.,][0-9]+)?(?:V(?:AC|DC)?|K?VA|K?W|A|MA|MAH|MM|CM|[KMGT]?B(?:PS|/S)?|[KMG]?HZ)')
+SPECIFICATION_TOKEN = re.compile(
+    r'(?:IR\d+M|\d{3,4}P|\d{3,5}K|\d+LM|'
+    r'[0-9]+(?:[.,][0-9]+)?(?:V(?:AC|DC)?|K?VA|K?W|A|MA|MAH|MM|CM|[KMGT]?B(?:PS|/S)?|[KMG]?HZ))'
+)
+HOMOGLYPH_TABLE = str.maketrans({'O': '0', 'I': '1'})
+
+
+def homoglyph_model_key(model):
+    token = (model or '').strip().upper()
+    if len(token) < 8:
+        return ''
+    return token.translate(HOMOGLYPH_TABLE)
+
+
+def is_strict_homoglyph_match(first, second):
+    a = (first or '').strip().upper()
+    b = (second or '').strip().upper()
+    if not a or not b or a == b or len(a) != len(b) or len(a) < 8:
+        return False
+    return a.translate(HOMOGLYPH_TABLE) == b.translate(HOMOGLYPH_TABLE)
 
 
 PACK_UNITS = {'CX': 'CX', 'CAIXA': 'CX', 'PCT': 'PCT', 'PACOTE': 'PCT', 'KIT': 'KIT'}
@@ -215,12 +234,14 @@ def cable_lengths(name):
     upper = name.upper()
     if not re.search(r'\b(?:CABO|EXTENS[AÃ]O|FIO)\b', upper):
         return set()
+    cleaned = re.sub(r'\b\d+\s*X\s*\d+(?:[.,]\d+)?\s*MM(?:2|²)?\b', ' ', upper)
+    cleaned = re.sub(r'\b\d+(?:[.,]\d+)?\s*MM(?:2|²)\b', ' ', cleaned)
     factors = {'MM': Decimal('0.001'), 'CM': Decimal('0.01'), 'M': Decimal('1'),
                'MT': Decimal('1'), 'MTS': Decimal('1')}
-    return {
-        Decimal(value.replace(',', '.')) * factors[unit]
-        for value, unit in re.findall(r'(\d+(?:[.,]\d+)?)\s*(MM|CM|MTS?|M)\b', upper)
-    }
+    matches = re.findall(r'(\d+(?:[.,]\d+)?)\s*(MM|CM|MTS?|M)\b', cleaned)
+    non_mm = [(value, unit) for value, unit in matches if unit != 'MM']
+    chosen = non_mm if non_mm else matches
+    return {Decimal(value.replace(',', '.')) * factors[unit] for value, unit in chosen}
 
 
 def specification_conflicts(fiscal, ordered):
@@ -299,7 +320,12 @@ def product_conflicts(item, row, same_barcode=False, validated_model='', supplie
         if not fiscal_models & ordered_models and reference and reference in (fiscal_targets | order_targets):
             return ['modelo citado por compatibilidade']
     differences = specification_conflicts(item['name'], row['name'])
-    first, second = (explicit_variants(record['name']) for record in (item, row))
+    def variants_for(text):
+        subj_colors, subj_modes = explicit_variants(without_compatibility(text))
+        full_colors, full_modes = explicit_variants(text)
+        return subj_colors or full_colors, subj_modes or full_modes
+
+    first, second = (variants_for(record['name']) for record in (item, row))
     for label, left, right in zip(('cor', 'conexão'), first, second):
         if left and right and left.isdisjoint(right):
             differences.append(label)
@@ -318,6 +344,8 @@ def product_conflicts(item, row, same_barcode=False, validated_model='', supplie
         if incomplete or ((fiscal_sizes or order_sizes) and (fiscal_sizes != order_sizes or len(fiscal_sizes) != 1)):
             differences.append('embalagem')
     for fiscal_model, ordered_model, _ in model_differences(item, row):
+        if is_strict_homoglyph_match(fiscal_model, ordered_model):
+            continue
         if not (validated_model and ordered_model == validated_model
                 and fiscal_model == item['code'].strip().upper()):
             differences.append('modelo')

@@ -16,7 +16,8 @@ from importar_pedidos import (DESTINATION_BRANCHES, cnpj, confirmed_description_
                              import_orders, supplier_relationship)
 
 
-from identidade_produto import (PACK_TOKEN, pack_sizes, pack_unit, declared_product_models, invoice_models, model_differences,
+from identidade_produto import (PACK_TOKEN, pack_sizes, pack_unit, declared_product_models, homoglyph_model_key,
+                                 invoice_models, is_strict_homoglyph_match, model_differences,
                                  model_tokens, model_warnings, own_model_tokens, product_conflicts,
                                  suffix_difference, without_compatibility)
 
@@ -239,6 +240,7 @@ def evaluate_with_differences(invoice, source, choices=None):
     order_references = defaultdict(set)
     declared_models = defaultdict(set)
     description_models = defaultdict(set)
+    homoglyph_models = defaultdict(set)
     mentioned_models = defaultdict(set)
     compatibility_models = defaultdict(set)
     order_ids = set()
@@ -266,12 +268,16 @@ def evaluate_with_differences(invoice, source, choices=None):
             own_models = own_model_tokens(row['name'])
             for model in own_models:
                 description_models[model].add(sku)
+                if key := homoglyph_model_key(model):
+                    homoglyph_models[key].add(sku)
             for model in model_tokens(row['name']):
                 mentioned_models[model].add(sku)
                 if model not in own_models:
                     compatibility_models[model].add(sku)
             for model in declared_product_models(row):
                 declared_models[model].add(sku)
+                if key := homoglyph_model_key(model):
+                    homoglyph_models[key].add(sku)
     destination = destination_branch(invoice.get('recipient'))
     results, actions, observations, provisional = [], [], [], []
     holds = set()
@@ -300,12 +306,19 @@ def evaluate_with_differences(invoice, source, choices=None):
             if invoice_code in model_tokens(invoice_code):
                 exact_model_skus.update(order_references.get(invoice_code, ()))
                 exact_model_skus.update(description_models.get(invoice_code, ()))
+                if not exact_model_skus and (key := homoglyph_model_key(invoice_code)):
+                    exact_model_skus.update(homoglyph_models.get(key, ()))
             for invoice_model in own_model_tokens(item['name']):
-                exact_model_skus.update(declared_models.get(invoice_model, ()))
+                matched = declared_models.get(invoice_model, set()) | description_models.get(invoice_model, set())
+                if not matched and (key := homoglyph_model_key(invoice_model)):
+                    matched = homoglyph_models.get(key, set())
+                exact_model_skus.update(matched)
         elif not barcode:
             for invoice_model in own_model_tokens(item['name']):
-                for candidate_sku in (declared_models.get(invoice_model, set())
-                                      | description_models.get(invoice_model, set())):
+                matched = declared_models.get(invoice_model, set()) | description_models.get(invoice_model, set())
+                if not matched and (key := homoglyph_model_key(invoice_model)):
+                    matched = homoglyph_models.get(key, set())
+                for candidate_sku in matched:
                     if not codes[candidate_sku]:
                         exact_model_skus.add(candidate_sku)
         reference = reference | model_skus | exact_model_skus
@@ -672,8 +685,13 @@ def related_products(order_item, invoice_items):
         supplier_code = item['code'].strip().upper()
         raw_reference = str(order_item.get('reference') or '').strip().upper()
         shared_reference = not PACK_TOKEN.fullmatch(raw_reference) and matches_product_reference(reference, item)
-        same_model = not invoice_gtin and (supplier_code in (models | description_models) or
-                                          models & own_model_tokens(item['name']))
+        all_order_models = models | description_models
+        item_own_models = own_model_tokens(item['name'])
+        same_model = not invoice_gtin and (
+            supplier_code in all_order_models
+            or bool(all_order_models & item_own_models)
+            or any(is_strict_homoglyph_match(fm, om) for fm in item_own_models for om in all_order_models)
+        )
         if same_barcode or ((same_model or shared_reference) and not different_gtins):
             conflicts = product_conflicts(item, order_item, same_barcode)
             if conflicts:
@@ -684,7 +702,7 @@ def related_products(order_item, invoice_items):
             else:
                 identified.append(('mesmo código de barras' if same_barcode else 'Referência em comum', item))
             continue
-        if model_differences(item, order_item):
+        if any(not is_strict_homoglyph_match(f, o) for f, o, _ in model_differences(item, order_item)):
             pending.append(('Verificar SKU · modelo', item))
             continue
         fiscal_mentions = model_tokens(item['name'])
@@ -969,7 +987,7 @@ def reader_request(pid, invoice):
 
     data = {key: invoice.get(key, '') for key in ('key', 'supplier', 'fantasy', 'cnpj', 'recipient', 'total')}
     request = dict(pid=pid, invoice=data)
-    if invoice['items'] and all(gtin(item['gtin']) for item in invoice['items']):
+    if invoice['items']:
         data['products'] = [{key: item[key] for key in ('gtin', 'code', 'name', 'unit') if key in item}
                             for item in invoice['items']]
         if len(json.dumps(request, ensure_ascii=True)) > limite_solicitacao:
