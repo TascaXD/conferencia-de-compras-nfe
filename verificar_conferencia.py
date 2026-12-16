@@ -758,14 +758,16 @@ class ConferenciaTests(unittest.TestCase):
                          name='FONTE COMPATIVEL COM ACER 19V 3.42A PINO 5.5MM*1.7MM')
         self.row.update(sku='006854', gtin='7898494101029', qty='50', unit='UND',
                         name='FONTE COMPATIVEL NOTEBOOK ACER 3,424 -FT0012')
-        self.assertIn('Tudo certo.', self.summary())
-        self.assertIn('NF-e FT0012GT · pedido FT0012 · sem GT no pedido', self.summary())
+        summary = self.summary()
+        self.assertIn('Quantidades conferem.', summary)
+        self.assertNotIn('Tudo certo.', summary)
+        self.assertIn('NF-e FT0012GT · pedido FT0012 · sem GT no pedido', summary)
         self.assertIn('modelo FT0012 associado ao código do fornecedor', self.display())
         self.item['code'] = 'FT0013GT'
-        self.assertNotIn('Tudo certo.', self.summary())
+        self.assertNotIn('Quantidades conferem.', self.summary())
         self.item['code'] = 'FT0012GT'
         self.row['name'] += '0'
-        self.assertNotIn('Tudo certo.', self.summary())
+        self.assertNotIn('Quantidades conferem.', self.summary())
 
     def test_modelos_com_sufixo_aparecem_sem_confirmar_variante(self):
         self.item.update(code='AB2450-PRO', name='Peça', gtin='')
@@ -1033,8 +1035,10 @@ class ConferenciaTests(unittest.TestCase):
         self.invoice['cnpj'] = self.source['supplier_cnpj'] = '09453343000186'
         self.item.update(code='FT0012GT', gtin='', name='FONTE NOTEBOOK ACER FT0012GT', qty=Decimal(10))
         self.row.update(sku='006854', gtin='', reference='FT0012', name='FONTE NOTEBOOK ACER -FT0012')
-        self.assertIn('Tudo certo.', self.summary())
-        self.assertIn('sem GT no pedido', self.summary())
+        summary = self.summary()
+        self.assertIn('Quantidades conferem.', summary)
+        self.assertNotIn('Tudo certo.', summary)
+        self.assertIn('sem GT no pedido', summary)
 
     def test_modelo_de_equipamento_nao_identifica_acessorio(self):
         for equipment, accessory in (
@@ -2124,6 +2128,8 @@ class AuditoriaF7ERobustezTests(unittest.TestCase):
         self.assertFalse(actions)
         rendered = '\n'.join(text for _, text in summary_report(invoice, source))
         self.assertIn('Pedido 97275 · FILIAL SC', rendered)
+        self.assertIn('Tudo certo.', rendered)
+        self.assertNotIn('Conferir modelo', rendered)
         self.assertNotIn('Verificar SKU', rendered)
 
         from conferencia import related_products
@@ -2228,6 +2234,46 @@ class AuditoriaF7ERobustezTests(unittest.TestCase):
             ),
             [],
         )
+
+    def test_model_warning_real_mostra_quantidades_conferem_e_nao_tudo_certo(self):
+        invoice = {
+            'key': '1' * 44,
+            'number': '19112',
+            'supplier': 'FORNECEDOR',
+            'cnpj': '09453343000186',
+            'recipient': '04912543000306',
+            'items': [dict(
+                line='1',
+                code='FT0012GT',
+                name='FONTE NOTEBOOK ACER FT0012GT',
+                gtin='7898494101029',
+                qty=Decimal(2),
+                unit='UN',
+            )],
+        }
+        source = {
+            'invoice_key': invoice['key'],
+            'supplier_cnpj': invoice['cnpj'],
+            'complete': True,
+            'orders': [{
+                'id': '97276',
+                'branch': 'FILIAL SC',
+                'supplier_cnpj': invoice['cnpj'],
+                'items': [dict(
+                    sku='006854',
+                    barcode='7898494101029',
+                    gtin='7898494101029',
+                    reference='FT0012',
+                    name='FONTE NOTEBOOK ACER -FT0012',
+                    unit='UND',
+                    qty='2.00',
+                )],
+            }],
+        }
+        rendered = '\n'.join(text for _, text in summary_report(invoice, source))
+        self.assertIn('Conferir modelo', rendered)
+        self.assertIn('Quantidades conferem.', rendered)
+        self.assertNotIn('Tudo certo.', rendered)
 
 
 PILOT_XML = None

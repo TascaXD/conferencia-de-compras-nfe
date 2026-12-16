@@ -157,6 +157,8 @@ def model_differences(item, row):
 def model_warnings(item, row):
     warnings = []
     for fiscal, ordered, suffix in model_differences(item, row):
+        if is_strict_homoglyph_match(fiscal, ordered):
+            continue
         detail = f' · sem {suffix} no {"pedido" if len(fiscal) > len(ordered) else "XML"}' if suffix else ''
         warnings.append(('note', f'Conferir modelo · SKU {row["sku"]} · NF-e {fiscal}'
                                  f' · pedido {ordered}{detail}.'))

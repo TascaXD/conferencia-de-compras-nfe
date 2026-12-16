@@ -928,10 +928,19 @@ def summary_report(invoice, source):
         grouped = group_order_items(order['items'])
         order_rows = {row['sku']: row for row in grouped}
         rows = by_order[number]
+        order_model_warnings = []
         for item, sku, _ in rows:
             matched_row = item.get('matched_row') or item.get('link', {}).get('row')
             if matched_row:
-                blocks.extend(model_warnings(item, matched_row))
+                item_model_warnings = model_warnings(item, matched_row)
+                order_model_warnings.extend(item_model_warnings)
+                blocks.extend(item_model_warnings)
+                for fiscal, ordered, _ in model_differences(item, matched_row):
+                    if is_strict_homoglyph_match(fiscal, ordered):
+                        LOGGER.info(
+                            'Homógrafo 0/O ou I/1 aceito no modelo (NF-e %s · pedido %s · SKU %s): NF-e %s vs pedido %s.',
+                            invoice.get('number') or '?', number, sku or matched_row.get('sku', ''), fiscal, ordered,
+                        )
             conversion = conversion_note(item, sku)
             if conversion:
                 blocks.append(('note', conversion))
@@ -949,7 +958,11 @@ def summary_report(invoice, source):
             blocks.append(('action', 'Revisar linhas diferentes no pedido · SKU ' + ', '.join(repeated) + '.'))
         if not pending and not unmatched and not invalid_gtins and not repeated and units_complete and not any(
                 action[2] for action in order_actions):
-            success_msg = 'Tudo certo.' if (not order_actions and not warnings) else 'Quantidades conferem.'
+            success_msg = (
+                'Tudo certo.'
+                if (not order_actions and not warnings and not order_model_warnings)
+                else 'Quantidades conferem.'
+            )
             blocks.append(('body', success_msg))
         elif not units_complete and not pending:
             blocks.append(('action', 'Verificar unidade dos produtos sem unidade informada no pedido.'))
