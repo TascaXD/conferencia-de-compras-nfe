@@ -456,6 +456,45 @@ def confirm_row_index(image, bounds, initial, expected, order_number=''):
     return False
 
 
+def recover_unit_cell(image, bounds, initial, unit_codes):
+    from PIL import ImageDraw, ImageFont, ImageOps
+
+    code = (initial or '').strip().upper()
+    if code in unit_codes:
+        return code
+    crop = image.crop(bounds).convert('L')
+    low, high = crop.getextrema()
+    if high - low < 24:
+        return ''
+    for candidate in (
+        isolated_cell(image, bounds, scale=2).strip().upper(),
+        read_cell_grayscale(image, bounds, scale=2).strip().upper(),
+    ):
+        if candidate in unit_codes:
+            return candidate
+
+    if crop.getpixel((max(0, crop.width - 2), 1)) < 128:
+        crop = ImageOps.invert(crop)
+    crop = ImageOps.autocontrast(crop)
+    scale = 3
+    enlarged = crop.resize((crop.width * scale, crop.height * scale), Image.Resampling.LANCZOS)
+    tile = Image.new('RGB', (160 + enlarged.width + 24, enlarged.height + 32), 'white')
+    draw = ImageDraw.Draw(tile)
+    try:
+        font = ImageFont.truetype('segoeui.ttf', max(14, 10 * scale))
+    except OSError:
+        font = ImageFont.load_default()
+    draw.text((16, 16 + 3 * scale), 'MEDIDA:', fill=(0, 0, 0), font=font)
+    tile.paste(enlarged.convert('RGB'), (150, 16))
+    tokens = [token.upper() for row in lines(words(tile)) for token in row]
+    for index, token in enumerate(tokens):
+        if token.startswith('MEDIDA') and index + 1 < len(tokens):
+            candidate = tokens[index + 1].strip('.:,;')
+            if candidate in unit_codes:
+                return candidate
+    return ''
+
+
 def recover_text_cell(image, bounds, initial, is_reference=False):
     text = (initial or '').strip()
     cell = image.crop(bounds).convert('L')
@@ -516,9 +555,7 @@ def order_items(dialog, order_number=''):
 
             if not confirm_row_index(image, bounds(0), index, offset + 1, order_number=order_number):
                 raise ConsultaIncompleta(f'A sequência da linha {offset + 1} do F7 não foi confirmada.')
-            if unit.upper() not in unit_codes:
-                unit = isolated_cell(image, bounds(5), scale=2).strip()
-            unit = unit.upper() if unit.upper() in unit_codes else ''
+            unit = recover_unit_cell(image, bounds(5), unit, unit_codes)
             sku = confirm_sku_cell(image, bounds(1), sku, order_number=order_number, line_number=offset + 1)
             qty = recover_numeric_cell(image, bounds(6), qty.replace(' ', ''), QUANTIDADE_F7)
             name = recover_text_cell(image, bounds(4), name, is_reference=False)

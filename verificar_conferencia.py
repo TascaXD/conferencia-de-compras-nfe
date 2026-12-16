@@ -1772,10 +1772,25 @@ class AuditoriaF7ERobustezTests(unittest.TestCase):
               patch.object(reader, 'order_quantity_total', return_value=Decimal('4'))):
             items1 = order_items(1, order_number='97230')
         self.assertEqual([it['sku'] for it in items1], ['056938', '058592'])
+        self.assertEqual([it['unit'] for it in items1], ['UN', 'UN'])
         self.assertEqual([Decimal(it['qty']) for it in items1], [Decimal('2.00'), Decimal('2.00')])
         self.assertEqual(items1[0]['gtin'], '7893299969829')
         self.assertEqual(items1[1]['barcode'], '058592')
         self.assertEqual(items1[1]['gtin'], '')
+
+        xml_2632380 = Path.home() / 'Downloads' / '52261201008713004909550120026323801770820593.xml'
+        if xml_2632380.is_file():
+            invoice = read_invoice(xml_2632380)
+            source = {
+                'invoice_key': invoice['key'],
+                'supplier_cnpj': invoice['cnpj'],
+                'complete': True,
+                'orders': [{'id': '97230', 'branch': 'FILIAL SC', 'supplier_cnpj': invoice['cnpj'], 'items': items1}],
+            }
+            rendered = '\n'.join(line for _, line in summary_report(invoice, source))
+            self.assertIn('Pedido 97230 · FILIAL SC', rendered)
+            self.assertIn('Quantidades conferem.', rendered)
+            self.assertNotIn('unidade ausente', rendered)
 
         g2 = Image.open(p97193).convert('RGB').crop((153, 126, 1212, 518))
         with (patch.object(reader, 'children', return_value=[99]),
@@ -1785,6 +1800,15 @@ class AuditoriaF7ERobustezTests(unittest.TestCase):
         self.assertEqual(len(items2), 9)
         self.assertEqual(items2[4]['sku'], '025848')
         self.assertEqual(sum(Decimal(it['qty']) for it in items2), Decimal('63.00'))
+
+    def test_recuperacao_de_unidade_curta_com_ancora_neutra(self):
+        import consultar_intersig as reader
+
+        empty = Image.new('RGB', (30, 20), (255, 255, 225))
+        self.assertEqual(reader.recover_unit_cell(empty, (0, 0, 30, 20), '', {'UN', 'PC'}), '')
+
+        un_img = self._render_text_cell('UN', size=(36, 20))
+        self.assertEqual(reader.recover_unit_cell(un_img, (0, 0, 36, 20), '', {'UN', 'PC'}), 'UN')
 
     def test_sequencia_005_oos_vazia_e_incorreta(self):
         import consultar_intersig as reader
