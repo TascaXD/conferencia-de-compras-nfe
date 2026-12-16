@@ -19,7 +19,7 @@ BASE_PORTATIL = PROJETO.parent / 'Conferencia-de-Compras-cf42484.zip'
 INSTALACAO_REMOTA = ('Atualizar e Abrir.cmd', 'atualizar_conferencia.py')
 CODIGO = (
     'interface_compras.py', 'syma-logo.webp', 'identidade_produto.py', 'LEIA-ME.txt',
-    'autorizacao_leitor.py', 'canal_leitor.py', 'conferencia.py', 'consultar_intersig.py',
+    'autorizacao_leitor.py', 'canal_leitor.py', 'conferencia.py', 'consultar_intersig.py', 'diagnostico.py',
     'importar_pedidos.py', 'Instalar Leitor.ps1', 'leitor_autorizado.py', 'origem_intersig.py', 'preparar_leitor.py',
     'sessao_intersig.py', 'verificar_conferencia.py', 'bibliotecas', *INSTALACAO_REMOTA,
 )
