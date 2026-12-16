@@ -82,6 +82,8 @@ class PurchaseView:
         self.section.pack(side='left', fill='x', expand=True)
         self.copy_button = ttk.Button(self.section_bar, text='Copiar resultado', command=self.copy_result,
                                      style='Secondary.TButton')
+        self.diag_button = ttk.Button(self.section_bar, text='Diagnóstico', command=self.open_diagnostic_folder,
+                                      style='Secondary.TButton')
         self.empty = tk.Canvas(main, bg=BACKGROUND, height=155, highlightthickness=0)
         self.empty.pack(fill='x')
         self.empty.bind('<Configure>', self.draw_empty)
@@ -127,14 +129,28 @@ class PurchaseView:
             return
         self.copy_button.configure(text='Copiado')
 
+    def open_diagnostic_folder(self):
+        import os
+        from diagnostico import pasta_diagnostico
+
+        pasta = pasta_diagnostico()
+        try:
+            pasta.mkdir(parents=True, exist_ok=True)
+            os.startfile(str(pasta))
+        except OSError:
+            messagebox.showerror('Diagnóstico', f'Não foi possível abrir a pasta de diagnóstico:\n{pasta}',
+                                 parent=self.text.winfo_toplevel())
+
     def render(self, blocks, invoice, busy):
         self.empty.pack_forget()
         self.pane.pack(fill='both', expand=True)
         self.resume_button.pack_forget()
         self.cancel_button.pack_forget()
         self.copy_button.pack_forget()
+        self.diag_button.pack_forget()
         self.copy_button.configure(text='Copiar resultado')
         if not busy:
+            self.diag_button.pack(side='right', padx=(8, 0))
             self.copy_button.pack(side='right')
         self.progress.stop()
         self.progress.pack_forget()

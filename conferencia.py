@@ -302,6 +302,12 @@ def evaluate_with_differences(invoice, source, choices=None):
                 exact_model_skus.update(description_models.get(invoice_code, ()))
             for invoice_model in own_model_tokens(item['name']):
                 exact_model_skus.update(declared_models.get(invoice_model, ()))
+        elif not barcode:
+            for invoice_model in own_model_tokens(item['name']):
+                for candidate_sku in (declared_models.get(invoice_model, set())
+                                      | description_models.get(invoice_model, set())):
+                    if not codes[candidate_sku]:
+                        exact_model_skus.add(candidate_sku)
         reference = reference | model_skus | exact_model_skus
         evidence_skus = barcode | supplier | reference
         identifiers = supplier & reference if supplier and reference else supplier | reference
@@ -942,6 +948,8 @@ def summary_report(invoice, source):
 
 
 def failure_report(invoice, error):
+    from diagnostico import registrar_evento
+
     message = str(error) or type(error).__name__
     blocks = [invoice_title(invoice)] + invoice_warnings(invoice)
     if isinstance(error, ValueError) and message.startswith((
@@ -949,7 +957,9 @@ def failure_report(invoice, error):
             'Nenhum pedido encontrado', 'Os pedidos encontrados pelo nome têm CNPJ diferente',
             'Nenhum pedido do fornecedor foi confirmado')):
         LOGGER.info('Nenhum pedido encontrado (NF-e %s). Detalhe: %s', invoice.get('number') or '?', message)
+        registrar_evento('consulta_pedidos', nivel='INFO', nfe=invoice.get('number') or '?', motivo=message)
         return blocks + [('heading', 'Nenhum pedido encontrado para este fornecedor.')]
+    registrar_evento('conferencia_interrompida', nivel='ERROR', nfe=invoice.get('number') or '?', motivo=message)
     return blocks + [('heading', 'Conferência interrompida'), ('body', message)]
 
 
@@ -1114,19 +1124,9 @@ class App:
 
 
 def _configure_diagnostic_log():
-    base = Path(os.environ.get('LOCALAPPDATA') or Path.home() / 'AppData' / 'Local')
-    log_path = base / 'ConferenciaCompras' / 'diagnostico.log'
-    if any(isinstance(handler, logging.FileHandler) and Path(handler.baseFilename) == log_path
-           for handler in LOGGER.handlers):
-        return
-    try:
-        log_path.parent.mkdir(parents=True, exist_ok=True)
-        handler = logging.FileHandler(log_path, encoding='utf-8')
-        handler.setFormatter(logging.Formatter('%(asctime)s %(levelname)s %(message)s'))
-        LOGGER.addHandler(handler)
-        LOGGER.setLevel(logging.INFO)
-    except OSError:
-        pass
+    from diagnostico import configurar_logger
+
+    configurar_logger('conferencia')
 
 
 if __name__ == '__main__':

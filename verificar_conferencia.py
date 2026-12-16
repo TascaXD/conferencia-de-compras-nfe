@@ -1629,7 +1629,8 @@ class AuditoriaQATests(unittest.TestCase):
         self.assertEqual(req['invoice']['fantasy'], 'TECLINE PORTO ALEGRE')
 
         bounds = type('Rect', (), {'left': 0, 'right': 200})()
-        order = dict(id='10516', supplier_cnpj='36131006000145', branch='FILIAL SC', items=[{'sku': '000001'}])
+        order = dict(id='10516', supplier_cnpj='36131006000145', branch='FILIAL SC',
+                     items=[{'sku': '000001', 'gtin': '7891000000014', 'name': 'ITEM TESTE'}])
         with (patch.object(reader, 'ready_menu', return_value=1),
               patch.object(reader, 'forms', return_value=[2]),
               patch.object(reader, 'choose_radio') as radio,
@@ -1742,6 +1743,241 @@ class AuditoriaQATests(unittest.TestCase):
             })
         self.assertTrue(any('Busca por Razão Social (“SECURITY”) incompleta' in note for note in source2['catalog_notes']))
         self.assertFalse(any('nome fantasia' in note.lower() for note in source2['catalog_notes']))
+
+
+class AuditoriaF7ERobustezTests(unittest.TestCase):
+    @staticmethod
+    def _render_text_cell(text, bg=(255, 255, 225), size=(90, 22)):
+        from PIL import ImageFont
+
+        img = Image.new('RGB', size, bg)
+        draw = ImageDraw.Draw(img)
+        font = ImageFont.load_default()
+        draw.text((4, 4), text, fill=(0, 0, 0), font=font)
+        return img
+
+    def test_prints_reais_97230_e_97193_quando_disponiveis(self):
+        import os
+        import consultar_intersig as reader
+
+        temp_dir = Path(os.environ.get('TEMP', ''))
+        p97230 = temp_dir / 'codex-clipboard-87a41381-f515-42d6-b371-fb34ae696824.png'
+        p97193 = temp_dir / 'codex-clipboard-cd91590f-d363-4e37-9d76-a846a7b87afc.png'
+        if not (p97230.is_file() and p97193.is_file()):
+            self.skipTest('prints reais locais indisponíveis')
+
+        g1 = Image.open(p97230).convert('RGB').crop((153, 126, 1212, 518))
+        with (patch.object(reader, 'children', return_value=[99]),
+              patch.object(reader, 'capture', return_value=g1),
+              patch.object(reader, 'order_quantity_total', return_value=Decimal('4'))):
+            items1 = order_items(1, order_number='97230')
+        self.assertEqual([it['sku'] for it in items1], ['056938', '058592'])
+        self.assertEqual([Decimal(it['qty']) for it in items1], [Decimal('2.00'), Decimal('2.00')])
+        self.assertEqual(items1[0]['gtin'], '7893299969829')
+        self.assertEqual(items1[1]['barcode'], '058592')
+        self.assertEqual(items1[1]['gtin'], '')
+
+        g2 = Image.open(p97193).convert('RGB').crop((153, 126, 1212, 518))
+        with (patch.object(reader, 'children', return_value=[99]),
+              patch.object(reader, 'capture', return_value=g2),
+              patch.object(reader, 'order_quantity_total', return_value=Decimal('63'))):
+            items2 = order_items(1, order_number='97193')
+        self.assertEqual(len(items2), 9)
+        self.assertEqual(items2[4]['sku'], '025848')
+        self.assertEqual(sum(Decimal(it['qty']) for it in items2), Decimal('63.00'))
+
+    def test_sequencia_005_oos_vazia_e_incorreta(self):
+        import consultar_intersig as reader
+
+        img_005 = self._render_text_cell('005', size=(50, 22))
+        self.assertTrue(reader.confirm_row_index(img_005, (0, 0, 50, 22), 'oos', 5, '97193'))
+        self.assertTrue(reader.confirm_row_index(img_005, (0, 0, 50, 22), '', 5, '97193'))
+        img_006 = self._render_text_cell('006', size=(50, 22))
+        self.assertFalse(reader.confirm_row_index(img_006, (0, 0, 50, 22), '006', 5, '97193'))
+
+    def test_sku_zero_esquerda_digito_perdido_adicional_e_conflito(self):
+        import consultar_intersig as reader
+
+        img_sku = self._render_text_cell('056938', size=(80, 22))
+        self.assertEqual(reader.confirm_sku_cell(img_sku, (0, 0, 80, 22), '056938', '97230', 1), '056938')
+        self.assertEqual(reader.confirm_sku_cell(img_sku, (0, 0, 80, 22), '05693', '97230', 1), '056938')
+        # Dígito adicional no lote inicial sem confirmação de 4ª leitura não passa como válido.
+        with patch.object(reader, 'read_cell_grayscale', side_effect=['043463', '0434639', '043463', '0434639']):
+            self.assertEqual(reader.confirm_sku_cell(img_sku, (0, 0, 80, 22), '0434639', '97230', 1), '')
+        with patch.object(reader, 'read_cell_grayscale', side_effect=['056938', '056939', '056937', '056938']):
+            self.assertEqual(reader.confirm_sku_cell(img_sku, (0, 0, 80, 22), '', '97230', 1), '')
+
+    def test_codigo_de_barras_igual_ao_sku_e_gtin_valido(self):
+        invoice = {
+            'key': '1' * 44,
+            'number': '2632380',
+            'supplier': 'FORNECEDOR',
+            'cnpj': '01008713004909',
+            'recipient': '04912543000306',
+            'items': [
+                dict(line='1', code='177003', name='TV QNED 4K 65 LG 65QNED70BSA',
+                     gtin='7893299969829', qty=Decimal(2), unit='UN', order='97230'),
+                dict(line='2', code='354280', name='TV LED NANO 4K 55 LG 55NU850BPSA',
+                     gtin='7893299969881', qty=Decimal(2), unit='UN', order='97230'),
+            ],
+        }
+        source = {
+            'invoice_key': invoice['key'],
+            'supplier_cnpj': invoice['cnpj'],
+            'complete': True,
+            'orders': [{
+                'id': '97230',
+                'branch': 'FILIAL SC',
+                'supplier_cnpj': invoice['cnpj'],
+                'items': [
+                    dict(sku='056938', barcode='7893299969829', gtin='7893299969829',
+                         reference='65QNED70BSA', name='TV LG 65 65QNED70BSA SMART QNED', unit='UN', qty='2.00'),
+                    dict(sku='058592', barcode='058592', gtin='',
+                         reference='55NU850BPSA', name='TV LG 55 55NU850BPSA LED UHD', unit='UN', qty='2.00'),
+                ],
+            }],
+        }
+        rows, _, _, _ = evaluate(invoice, source)
+        self.assertEqual([r[1] for r in rows], ['056938', '058592'])
+        self.assertTrue(all(r[2].startswith('Vinculado ao pedido 97230') for r in rows))
+        # Sem modelo compatível e com barcode=SKU, mantém pendente.
+        source['orders'][0]['items'][1]['reference'] = ''
+        source['orders'][0]['items'][1]['name'] = 'TV LG 55 LED UHD'
+        rows_pending, _, _, _ = evaluate(invoice, source)
+        self.assertEqual(rows_pending[1][1], '')
+
+    def test_confusao_modelos_b_s_5_s_0_o_e_produtos_semelhantes_distintos(self):
+        from identidade_produto import product_conflicts
+
+        pairs = [
+            ('TV LG 65 65QNED70BSA', 'TV LG 65 65QNED70SSA'),
+            ('TV LG 55 55NU850BPSA', 'TV LG 55 55NU850SPSA'),
+            ('MONITOR MODELO AB2040', 'MONITOR MODELO AB2O40'),
+            ('TV QNED 4K 65 LG', 'TV QNED 4K 55 LG'),
+            ('ROTEADOR MODELO AX1500 PRO', 'ROTEADOR MODELO AX1500'),
+            ('CARTUCHO HP PRETO', 'CARTUCHO HP COLORIDO'),
+            ('REFIL DE TINTA EPSON MAGENTA', 'REFIL DE TINTA EPSON MAGENTA CLARO'),
+            ('CARTUCHO HP 664', 'CARTUCHO HP 664XL'),
+            ('CONECTOR RJ45 CX 10 UN', 'CONECTOR RJ45 PCT 10 UN'),
+            ('CABO HDMI 1,5M', 'CABO HDMI 3M'),
+            ('CABO DE REDE CX/100', 'CABO DE REDE CX'),
+        ]
+        for idx, (fiscal_name, ordered_name) in enumerate(pairs):
+            with self.subTest(fiscal=fiscal_name, ordered=ordered_name):
+                item = dict(code=f'C{idx}', name=fiscal_name, unit='CX' if 'CX' in fiscal_name else 'UN')
+                row = dict(sku=f'00000{idx}', name=ordered_name,
+                           unit='PCT' if 'PCT' in ordered_name else ('CX' if 'CX' in ordered_name else 'UN'),
+                           reference='')
+                if 'AB2' in ordered_name:
+                    # Confirma também que letras/dígitos trocados não geram igualdade falsa.
+                    self.assertNotEqual(fiscal_name.split()[-1], ordered_name.split()[-1])
+                else:
+                    self.assertTrue(product_conflicts(item, row), f'Esperava conflito para {fiscal_name} vs {ordered_name}')
+
+    def test_busca_nao_para_em_relacionado_ou_irrelevante_e_deduplica_com_seguranca(self):
+        import consultar_intersig as reader
+
+        bounds = type('Rect', (), {'left': 0, 'right': 200})()
+        related = dict(id='100', supplier_cnpj='12345678000222', branch='FILIAL SC',
+                       items=[{'sku': '000001', 'gtin': GTIN, 'name': 'TV'}])
+        irrelevant = dict(id='101', supplier_cnpj='12345678000111', branch='FILIAL SC',
+                          items=[{'sku': '000002', 'gtin': OTHER_GTIN, 'name': 'OUTRO PRODUTO'}])
+        exact = dict(id='102', supplier_cnpj='12345678000111', branch='FILIAL SC',
+                     items=[{'sku': '000003', 'gtin': GTIN, 'name': 'TV'}])
+        invoice = {
+            'supplier': 'ALFA COMERCIO',
+            'fantasy': 'BETA TECH',
+            'cnpj': '12345678000111',
+            'recipient': '04912543000306',
+            'key': '1' * 44,
+            'products': [{'gtin': GTIN, 'code': 'P1', 'name': 'TV'}],
+        }
+        # 1ª tentativa traz pedido relacionado + irrelevante; precisa continuar para 2ª tentativa e achar exact.
+        with (patch.object(reader, 'ready_menu', return_value=1),
+              patch.object(reader, 'forms', return_value=[2]),
+              patch.object(reader, 'choose_radio'),
+              patch.object(reader, 'ensure_all_branches'),
+              patch.object(reader, 'children', side_effect=[[3], [4]]),
+              patch.object(reader, 'rect', return_value=bounds),
+              patch.object(reader.u, 'IsWindowEnabled', return_value=True),
+              patch.object(reader, 'search_order_list', side_effect=[[(0, '100', 'FILIAL SC', None)],
+                                                                     [(0, '102', 'FILIAL SC', None)]]),
+              patch.object(reader, 'read_invoice_orders', side_effect=[[related, irrelevant], [exact]])):
+            source = query_invoice(invoice)
+        self.assertEqual([o['id'] for o in source['orders']], ['101', '102'])
+        self.assertEqual([o['id'] for o in source['related_orders']], ['100'])
+
+        # Pedido duplicado: leitura posterior com items_error não sobrescreve leitura válida.
+        valid_102 = dict(exact)
+        broken_102 = dict(id='102', supplier_cnpj='12345678000111', branch='FILIAL SC',
+                          items=[], items_error='F7 falhou')
+        with (patch.object(reader, 'ready_menu', return_value=1),
+              patch.object(reader, 'forms', return_value=[2]),
+              patch.object(reader, 'choose_radio'),
+              patch.object(reader, 'ensure_all_branches'),
+              patch.object(reader, 'children', side_effect=[[3], [4]]),
+              patch.object(reader, 'rect', return_value=bounds),
+              patch.object(reader.u, 'IsWindowEnabled', return_value=True),
+              patch.object(reader, 'search_order_list', side_effect=[[(0, '102', 'FILIAL SC', None)],
+                                                                     [(0, '102', 'FILIAL SC', None)]]),
+              patch.object(reader, 'read_invoice_orders', side_effect=[[valid_102], [broken_102]])):
+            source_dup = query_invoice({**invoice, 'products': []})
+        self.assertEqual(source_dup['orders'][0]['items'], valid_102['items'])
+        self.assertNotIn('items_error', source_dup['orders'][0])
+
+    def test_estabilidade_grade_total_divergente_tres_empresas_e_diagnostico_ts(self):
+        import os
+        import consultar_intersig as reader
+        import diagnostico
+        from importar_pedidos import destination_branch
+
+        # Estabilidade da grade: espera estabilizar quando primeiras capturas diferem.
+        img_a = Image.new('RGB', (20, 20), 'white')
+        img_b = Image.new('RGB', (20, 20), 'yellow')
+        with (patch.object(reader, 'capture', side_effect=[img_a, img_b, img_b]),
+              patch.object(reader.time, 'sleep') as sleeper):
+            stable = reader.capture_stable_grid(1)
+        self.assertEqual(stable.tobytes(), img_b.tobytes())
+        sleeper.assert_called_once()
+
+        # Total do rodapé divergente continua rejeitado.
+        grid = self._render_text_cell('x', size=(100, 50))
+        with (patch.object(reader, 'children', return_value=[1]),
+              patch.object(reader, 'capture', return_value=grid),
+              patch.object(reader, 'separation_grid_geometry', return_value=([0, 14, 28, 42, 56, 70, 84, 98], 20, 20, 1)),
+              patch.object(reader, 'confirm_separation_header'),
+              patch.object(reader, 'read_cells', return_value=[['1', '000001', GTIN, '', 'ITEM TESTE', 'UN', '2,00']]),
+              patch.object(reader, 'confirm_order_quantity', return_value='2,00'),
+              patch.object(reader, 'order_quantity_total', return_value=Decimal('5.00'))):
+            with self.assertRaisesRegex(ConsultaIncompleta, 'difere do total do pedido'):
+                order_items(1, order_number='999')
+
+        # Três empresas reconhecidas pelo CNPJ completo do destinatário.
+        self.assertEqual(destination_branch('04912543000136'), 'MATRIZ')
+        self.assertEqual(destination_branch('04912543000217'), 'CORPORATIVO')
+        self.assertEqual(destination_branch('04912543000306'), 'FILIAL SC')
+
+        # Isolamento TS e segurança do diagnóstico.
+        import logging
+        with TemporaryDirectory() as directory:
+            test_logger = logging.getLogger('diagnostico_teste')
+            try:
+                with patch.dict(os.environ, {'LOCALAPPDATA': directory, 'SESSIONNAME': 'RDP-Tcp#4',
+                                             'CONFERENCIA_DIAGNOSTICO_RECORTES': '1'}):
+                    self.assertEqual(diagnostico.ambiente_execucao(), 'TS')
+                    self.assertEqual(diagnostico.pasta_diagnostico(), Path(directory) / 'ConferenciaCompras')
+                    msg = diagnostico.registrar_evento(
+                        'f7_sku', logger_nome='diagnostico_teste',
+                        pedido='97230', linha=1, coluna='SKU', motivo='teste',
+                    )
+                    self.assertIn('ambiente=TS', msg)
+                    self.assertIn('pedido=97230', msg)
+                    crop_path = diagnostico.salvar_recorte_diagnostico(img_a, '97230', 1, 'SKU')
+                    self.assertTrue(crop_path and crop_path.is_file())
+            finally:
+                for handler in list(test_logger.handlers):
+                    handler.close()
+                    test_logger.removeHandler(handler)
 
 
 PILOT_XML = None

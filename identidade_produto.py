@@ -107,7 +107,15 @@ def explicit_model_difference(fiscal, ordered):
     if variant_base(fiscal) == variant_base(ordered):
         return True
     # Detecta mudança de numeração na mesma família sem equiparar cProd ao modelo.
-    return re.sub(r'\d+', '#', variant_base(fiscal)) == re.sub(r'\d+', '#', variant_base(ordered))
+    if re.sub(r'\d+', '#', variant_base(fiscal)) == re.sub(r'\d+', '#', variant_base(ordered)):
+        return True
+    # Detecta variações de final ou troca visual de caracteres (B/S, 5/S, 0/O) em modelos de mesmo tamanho.
+    a, b = variant_base(fiscal), variant_base(ordered)
+    if len(a) == len(b) >= 6:
+        diffs = sum(x != y for x, y in zip(a, b))
+        if 1 <= diffs <= 3:
+            return True
+    return False
 
 
 def model_differences(item, row):
@@ -193,6 +201,28 @@ def fiber_counts(name):
     return {int(count) for count in re.findall(rf'\b(\d+)\s*{suffix}\b', name)}
 
 
+def screen_inches(name):
+    upper = name.upper()
+    inches = {int(v) for v in re.findall(r'\b(\d{2})\s*(?:"|\'\'|POL(?:EGADAS?)?)\b', upper)}
+    if not inches and re.search(r'\b(?:TV|TELEVISOR|SMART\s+TV|MONITOR)\b', upper):
+        inches = {int(v) for v in re.findall(
+            r'\b(2[479]|32|39|40|42|43|48|49|50|55|58|60|65|70|75|77|85|86|98)\b', upper
+        )}
+    return inches
+
+
+def cable_lengths(name):
+    upper = name.upper()
+    if not re.search(r'\b(?:CABO|EXTENS[AÃ]O|FIO)\b', upper):
+        return set()
+    factors = {'MM': Decimal('0.001'), 'CM': Decimal('0.01'), 'M': Decimal('1'),
+               'MT': Decimal('1'), 'MTS': Decimal('1')}
+    return {
+        Decimal(value.replace(',', '.')) * factors[unit]
+        for value, unit in re.findall(r'(\d+(?:[.,]\d+)?)\s*(MM|CM|MTS?|M)\b', upper)
+    }
+
+
 def specification_conflicts(fiscal, ordered):
     # Usa a especificação que acompanha o produto, quando presente. Caso contrário,
     # lê a descrição completa, pois o ERP pode posicionar os dados depois de PARA.
@@ -213,7 +243,9 @@ def specification_conflicts(fiscal, ordered):
             ('número de fibras', fiber_counts, lambda a, b: a == b),
             ('potência', lambda name: {Decimal(value.replace(',', '.')) * (1000 if unit == 'KW' else 1)
                                       for value, unit in re.findall(r'(\d+(?:[.,]\d+)?)\s*(KW|W)\b', name)},
-             lambda a, b: a == b)):
+             lambda a, b: a == b),
+            ('tamanho de tela', screen_inches, lambda a, b: a == b),
+            ('comprimento', cable_lengths, lambda a, b: a == b)):
         first, second = (spec_for(name, extract) for name in (fiscal, ordered))
         if first and second and not compatible(first, second):
             differences.append(label)
@@ -229,8 +261,15 @@ def specification_conflicts(fiscal, ordered):
 
 def explicit_variants(name):
     subject = name.upper()
-    colors = set(re.findall(r'\b(PRET|BRANC|VERMELH|AMAREL|ROX)[OA]\b', subject))
-    colors.update(re.findall(r'\b(?:AZUL|VERDE|ROSA|PRATA|CINZA)\b', subject))
+    colors = set()
+    qualified_pattern = r'\b(MAGENTA|CIANO|CYAN|AZUL|VERDE|AMAREL[OA]|CINZA)\s+(CLAR[OA]|ESCUR[OA]|LIGHT|PHOTO)\b'
+    for color, qualifier in re.findall(qualified_pattern, subject):
+        base = 'AMARELO' if color.startswith('AMAREL') else color
+        qual = 'CLARO' if qualifier.startswith('CLAR') else ('ESCURO' if qualifier.startswith('ESCUR') else qualifier)
+        colors.add(f'{base} {qual}')
+    cleaned = re.sub(qualified_pattern, '', subject)
+    colors.update(re.findall(r'\b(PRET|BRANC|VERMELH|AMAREL|ROX|COLORID)[OA]\b', cleaned))
+    colors.update(re.findall(r'\b(?:AZUL|VERDE|ROSA|PRATA|CINZA|MAGENTA|CIANO|CYAN|TRICOLOR|COLOR)\b', cleaned))
     modes = set()
     if re.search(r'\b(?:SEM\s+|S/\s*)FIOS?\b|\b(?:WIRELESS|BLUETOOTH)\b', subject):
         modes.add('sem fio')
@@ -264,8 +303,16 @@ def product_conflicts(item, row, same_barcode=False, validated_model='', supplie
     for label, left, right in zip(('cor', 'conexão'), first, second):
         if left and right and left.isdisjoint(right):
             differences.append(label)
+    if (re.search(r'\b(?:CARTUCHO|TONER|TINTA|REFIL)\b', fiscal)
+            and re.search(r'\b(?:CARTUCHO|TONER|TINTA|REFIL)\b', ordered)):
+        xl_flags = [bool(re.search(r'\b(?:\d{2,4}\s*XL|XL)\b', text)) for text in (fiscal, ordered)]
+        if xl_flags[0] != xl_flags[1]:
+            differences.append('versão XL')
     unit = pack_unit(item.get('unit'))
-    if unit and unit == pack_unit(row.get('unit')):
+    order_pack = pack_unit(row.get('unit'))
+    if unit and order_pack and unit != order_pack:
+        differences.append('embalagem')
+    elif unit and unit == order_pack:
         fiscal_sizes, order_sizes = (pack_sizes(record['name']) for record in (item, row))
         incomplete = any(incomplete_pack(record['name']) for record in (item, row))
         if incomplete or ((fiscal_sizes or order_sizes) and (fiscal_sizes != order_sizes or len(fiscal_sizes) != 1)):

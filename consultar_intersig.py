@@ -154,7 +154,7 @@ def decimal_br(value):
     return Decimal(value.replace('.','').replace(',','.'))
 
 def read_cells(img, edges, count, row_height, start, indices):
-    from PIL import ImageChops
+    from PIL import ImageOps
     widths=[edges[i+1]-edges[i]+24 for i in indices]
     offsets=[sum(widths[:i]) for i in range(len(widths))]
     canvas=Image.new('RGB',(sum(widths)+20,count*34+12),'white')
@@ -162,13 +162,14 @@ def read_cells(img, edges, count, row_height, start, indices):
         for col,i in enumerate(indices):
             y=start+row*row_height
             cell=img.crop((edges[i]+2,y+2,edges[i+1]-1,y+row_height-2))
-            red,green,blue=cell.split()
-            gray=ImageChops.lighter(ImageChops.lighter(red,green),blue)
             back=cell.getpixel((max(0,cell.width-2),0))
             if back[2]>130 and max(back[:2])<120:
-                gray=ImageChops.invert(red)
-            elif max(back)<210:
-                gray=gray.point(lambda v:min(255,int(v*255/max(1,max(back)))))
+                gray=ImageOps.invert(cell.getchannel('R'))
+            else:
+                gray=cell.convert('L')
+                bg_l=gray.getpixel((max(0,gray.width-2),0))
+                if bg_l<245:
+                    gray=gray.point(lambda v,b=max(1,bg_l):min(255,int(v*255/b)))
             canvas.paste(gray,(offsets[col]+8,row*34+7))
     batch=words(canvas)
     cells=[[[] for _ in indices] for row in range(count)]
@@ -178,6 +179,28 @@ def read_cells(img, edges, count, row_height, start, indices):
         col=max((i for i,off in enumerate(offsets) if x>=off),default=0)
         if 0<=row<count:cells[row][col].append((x,w['text']))
     return [[' '.join(s for _,s in sorted(col)) for col in row] for row in cells]
+
+
+def read_cell_grayscale(image, bounds, scale=2, trim=0, resample=Image.Resampling.LANCZOS, border=16, channel='L'):
+    from PIL import ImageChops, ImageOps
+
+    left, top, right, bottom = bounds
+    if trim and right - left > 2 * trim + 4 and bottom - top > 2 * trim + 4:
+        left, top, right, bottom = left + trim, top + trim, right - trim, bottom - trim
+    crop = image.crop((left, top, right, bottom))
+    if channel == 'min':
+        r, g, b = crop.split()
+        gray = ImageChops.darker(ImageChops.darker(r, g), b)
+    else:
+        gray = crop.convert('L')
+    if gray.getpixel((max(0, gray.width - 2), 1)) < 128:
+        gray = ImageOps.invert(gray)
+    low, high = gray.getextrema()
+    if high - low >= 24:
+        gray = ImageOps.autocontrast(gray)
+    enlarged = gray.resize((gray.width * scale, gray.height * scale), resample)
+    tile = ImageOps.expand(enlarged, border=border, fill=255).convert('RGB')
+    return ' '.join(token for row in lines(words(tile)) for token in row)
 
 def isolated_cell(img, bounds, scale=1):
     from PIL import ImageOps
@@ -343,49 +366,186 @@ def order_quantity_total(dialog, grid):
     return separation_footer_total(words(panel))
 
 
-def order_items(dialog):
-    grid = one(children(dialog, 'TAdvStringGrid'), 'A grade de produtos do F7 não foi identificada.')
+SKU_F7 = r'[0-9]{3,10}'
+
+
+def confirm_sku_cell(image, bounds, initial, order_number='', line_number=0):
+    from diagnostico import registrar_evento, salvar_recorte_diagnostico
+
+    initial_clean = re.sub(r'\s+', '', initial or '')
+    cell = image.crop(bounds).convert('L')
+    low, high = cell.getextrema()
+    if high - low < 24 and re.fullmatch(SKU_F7, initial_clean):
+        return initial_clean
+
+    s2 = read_cell_grayscale(image, bounds, scale=2, resample=Image.Resampling.LANCZOS).replace(' ', '')
+    if re.fullmatch(SKU_F7, initial_clean) and initial_clean == s2:
+        return initial_clean
+
+    s3 = read_cell_grayscale(image, bounds, scale=3, resample=Image.Resampling.LANCZOS).replace(' ', '')
+    s3_trim = read_cell_grayscale(image, bounds, scale=3, trim=1, resample=Image.Resampling.BICUBIC).replace(' ', '')
+    candidates = [r for r in (s2, s3, s3_trim) if re.fullmatch(SKU_F7, r)]
+    if len(candidates) >= 2 and len(set(candidates)) == 1:
+        if not re.fullmatch(SKU_F7, initial_clean) or initial_clean == candidates[0]:
+            return candidates[0]
+        # Quando o lote inicial divergiu (ex.: dígito extra/perdido), exige uma 4ª leitura independente.
+        s4 = read_cell_grayscale(image, bounds, scale=3, resample=Image.Resampling.LANCZOS, channel='min').replace(' ', '')
+        if s4 == candidates[0]:
+            return candidates[0]
+
+    if len(candidates) >= 2:
+        counts = Counter(candidates).most_common(2)
+        if len(counts) == 1 or counts[0][1] > counts[1][1]:
+            winner, votes = counts[0]
+            if votes >= 2:
+                s4 = read_cell_grayscale(
+                    image, bounds, scale=3, resample=Image.Resampling.LANCZOS, channel='min'
+                ).replace(' ', '')
+                if s4 == winner:
+                    return winner
+
+    registrar_evento(
+        'f7_sku',
+        pedido=order_number,
+        linha=line_number,
+        coluna='CODIGO',
+        ocr_inicial=initial_clean or 'vazio',
+        tentativas=[s2 or 'vazio', s3 or 'vazio', s3_trim or 'vazio'],
+        motivo='leitura_nao_confirmada',
+        escala='2,3',
+    )
+    salvar_recorte_diagnostico(image.crop(bounds), order_number, line_number, 'SKU')
+    return ''
+
+
+def _normalize_row_index(text):
+    # Apenas o contador sequencial pode usar esta normalização de OCR.
+    return re.sub(r'\s+', '', text or '').upper().translate(str.maketrans('OIL', '011'))
+
+
+def confirm_row_index(image, bounds, initial, expected, order_number=''):
+    from diagnostico import registrar_evento, salvar_recorte_diagnostico
+
+    normalized = _normalize_row_index(initial)
+    if normalized.isdecimal() and int(normalized) == expected:
+        return True
+
+    attempts = []
+    for reader_fn in (
+        lambda: read_cell_grayscale(image, bounds, scale=2),
+        lambda: isolated_cell(image, bounds, scale=2),
+        lambda: read_cell_grayscale(image, bounds, scale=3),
+    ):
+        reading = reader_fn()
+        attempts.append(reading or 'vazio')
+        candidate = _normalize_row_index(reading)
+        if candidate.isdecimal() and int(candidate) == expected:
+            return True
+
+    registrar_evento(
+        'f7_sequencia',
+        pedido=order_number,
+        linha=expected,
+        coluna='ITEM',
+        ocr_inicial=initial or 'vazio',
+        tentativas=attempts,
+        motivo='sequencia_nao_confirmada',
+        escala='2,3',
+    )
+    salvar_recorte_diagnostico(image.crop(bounds), order_number, expected, 'ITEM')
+    return False
+
+
+def recover_text_cell(image, bounds, initial, is_reference=False):
+    text = (initial or '').strip()
+    cell = image.crop(bounds).convert('L')
+    low, high = cell.getextrema()
+    if high - low < 24:
+        return text
+    noisy = bool(re.search(r"['!|;]|Ã", text))
+    if is_reference:
+        if not text or noisy or any(ord(ch) > 127 for ch in text):
+            reread = read_cell_grayscale(image, bounds, scale=2).strip()
+            if reread and not re.search(r"['!|;]|Ã", reread):
+                return reread
+        return text
+    if not text or len(text) < 4 or noisy:
+        reread = read_cell_grayscale(image, bounds, scale=2).strip()
+        if not reread:
+            reread = read_cell_grayscale(image, bounds, scale=3).strip()
+        if reread:
+            return reread
+    return text
+
+
+def capture_stable_grid(grid):
     image = capture(grid)
-    edges, start, height, count = separation_grid_geometry(image)
-    confirm_separation_header(image, edges, start)
+    previous = image.tobytes()
+    for _ in range(2):
+        current_img = capture(grid)
+        current = current_img.tobytes()
+        if current == previous:
+            return current_img
+        image = current_img
+        previous = current
+        time.sleep(.12)
+    return image
 
-    items = []
-    unit_codes = {'UN', 'UND', 'UNID', 'MT', 'MTS', 'M', 'CM', 'MM', 'CX', 'PCT', 'PC', 'PÇ',
-                  'PCA', 'KG', 'G', 'L', 'ML', 'PAR', 'RL', 'KIT', 'PR', 'CJ', 'DZ'}
-    for offset, cells in enumerate(read_cells(image, edges, count, height, start, list(range(7)))):
-        index, sku, barcode, reference, name, unit, qty = cells
-        y = start + offset * height
 
-        def bounds(column):
-            return edges[column] + 1, y + 1, edges[column + 1], y + height
+def order_items(dialog, order_number=''):
+    from diagnostico import registrar_evento
 
-        if not index:
-            index = isolated_cell(image, bounds(0))
-        # Only the positional row counter can use this OCR correction. SKUs and quantities cannot.
-        index = re.sub(r'\s+', '', index).upper().translate(str.maketrans('OIL', '011'))
-        if not index.isdecimal() or int(index) != offset + 1:
-            raise ConsultaIncompleta(f'A sequência da linha {offset + 1} do F7 não foi confirmada.')
-        if unit.upper() not in unit_codes:
-            unit = isolated_cell(image, bounds(5), scale=2).strip()
-        unit = unit.upper() if unit.upper() in unit_codes else ''
-        sku = recover_numeric_cell(image, bounds(1), sku, r'[0-9]{3,10}')
-        qty = recover_numeric_cell(image, bounds(6), qty.replace(' ', ''), QUANTIDADE_F7)
-        if not name:
-            name = isolated_cell(image, bounds(4), scale=2).strip()
-        if not sku or not name or not qty or decimal_br(qty) <= 0:
-            missing = ', '.join(field for field, valid in (
-                ('SKU', sku), ('descrição', name), ('quantidade', qty and decimal_br(qty) > 0)) if not valid)
-            raise ConsultaIncompleta(f'Campo ilegível na linha {offset + 1} do F7: {missing}.')
-        if not confirm_order_quantity(image, bounds(6), qty):
-            raise ConsultaIncompleta(f'Quantidade da linha {offset + 1} (SKU {sku}) não confirmada em duas leituras do F7.')
-        barcode = recover_barcode(image, bounds(2), barcode, sku)
-        gtin = barcode if re.fullmatch(r'(?:[0-9]{8}|[0-9]{12,14})', barcode) else ''
-        items.append(dict(sku=sku, barcode=barcode, gtin=gtin, reference=reference,
-                          name=name, unit=unit, qty=qty.replace('.', '').replace(',', '.')))
+    started = time.monotonic()
+    grid_size = ''
+    try:
+        grid = one(children(dialog, 'TAdvStringGrid'), 'A grade de produtos do F7 não foi identificada.')
+        image = capture_stable_grid(grid)
+        grid_size = f'{image.width}x{image.height}'
+        edges, start, height, count = separation_grid_geometry(image)
+        confirm_separation_header(image, edges, start)
 
-    if sum(Decimal(row['qty']) for row in items) != order_quantity_total(dialog, grid):
-        raise ConsultaIncompleta('A soma das linhas visíveis do F7 difere do total do pedido.')
-    return items
+        items = []
+        unit_codes = {'UN', 'UND', 'UNID', 'MT', 'MTS', 'M', 'CM', 'MM', 'CX', 'PCT', 'PC', 'PÇ',
+                      'PCA', 'KG', 'G', 'L', 'ML', 'PAR', 'RL', 'KIT', 'PR', 'CJ', 'DZ'}
+        for offset, cells in enumerate(read_cells(image, edges, count, height, start, list(range(7)))):
+            index, sku, barcode, reference, name, unit, qty = cells
+            y = start + offset * height
+
+            def bounds(column):
+                return edges[column] + 1, y + 1, edges[column + 1], y + height
+
+            if not confirm_row_index(image, bounds(0), index, offset + 1, order_number=order_number):
+                raise ConsultaIncompleta(f'A sequência da linha {offset + 1} do F7 não foi confirmada.')
+            if unit.upper() not in unit_codes:
+                unit = isolated_cell(image, bounds(5), scale=2).strip()
+            unit = unit.upper() if unit.upper() in unit_codes else ''
+            sku = confirm_sku_cell(image, bounds(1), sku, order_number=order_number, line_number=offset + 1)
+            qty = recover_numeric_cell(image, bounds(6), qty.replace(' ', ''), QUANTIDADE_F7)
+            name = recover_text_cell(image, bounds(4), name, is_reference=False)
+            reference = recover_text_cell(image, bounds(3), reference, is_reference=True)
+            if not sku or not name or not qty or decimal_br(qty) <= 0:
+                missing = ', '.join(field for field, valid in (
+                    ('SKU', sku), ('descrição', name), ('quantidade', qty and decimal_br(qty) > 0)) if not valid)
+                raise ConsultaIncompleta(f'Campo ilegível na linha {offset + 1} do F7: {missing}.')
+            if not confirm_order_quantity(image, bounds(6), qty):
+                raise ConsultaIncompleta(f'Quantidade da linha {offset + 1} (SKU {sku}) não confirmada em duas leituras do F7.')
+            barcode = recover_barcode(image, bounds(2), barcode, sku)
+            gtin = barcode if re.fullmatch(r'(?:[0-9]{8}|[0-9]{12,14})', barcode) else ''
+            items.append(dict(sku=sku, barcode=barcode, gtin=gtin, reference=reference,
+                              name=name, unit=unit, qty=qty.replace('.', '').replace(',', '.')))
+
+        if sum(Decimal(row['qty']) for row in items) != order_quantity_total(dialog, grid):
+            raise ConsultaIncompleta('A soma das linhas visíveis do F7 difere do total do pedido.')
+        return items
+    except ConsultaIncompleta as error:
+        registrar_evento(
+            'f7_leitura',
+            pedido=order_number,
+            motivo=str(error),
+            duracao_ms=int((time.monotonic() - started) * 1000),
+            grade=grid_size,
+        )
+        raise
 
 
 def check_catalog(main, invoice, orders):
@@ -701,7 +861,7 @@ def branch_priority(branch, destination):
 
 
 def priority_orders_cover_invoice(products, orders, destination):
-    from identidade_produto import product_conflicts
+    from identidade_produto import declared_product_models, own_model_tokens, product_conflicts
     from importar_pedidos import confirmed_description_reference, gtin
 
     if not isinstance(products, list) or not products:
@@ -716,11 +876,26 @@ def priority_orders_cover_invoice(products, orders, destination):
                                                     for key in ('gtin', 'code', 'name')):
             return False
         barcode = gtin(product['gtin'])
-        if not barcode or barcodes.count(barcode) != 1:
+        row = None
+        same_barcode = False
+        if barcode and barcodes.count(barcode) == 1:
+            row = rows[barcodes.index(barcode)]
+            same_barcode = True
+        else:
+            item_models = own_model_tokens(product['name'])
+            if item_models:
+                model_matches = [
+                    candidate for candidate in rows
+                    if not gtin(candidate.get('gtin'))
+                    and item_models <= (own_model_tokens(candidate.get('name', ''))
+                                        | declared_product_models(candidate))
+                ]
+                if len(model_matches) == 1:
+                    row = model_matches[0]
+        if row is None:
             return False
-        row = rows[barcodes.index(barcode)]
         if (row['sku'] not in preferred_skus or sku_counts[row['sku']] != 1 or
-                product_conflicts(product, row, same_barcode=True)):
+                product_conflicts(product, row, same_barcode=same_barcode)):
             return False
         reference = confirmed_description_reference(product)
         for other in rows:
@@ -729,6 +904,23 @@ def priority_orders_cover_invoice(products, orders, destination):
             if (product['code'] in other.get('supplier_codes', []) or
                     (reference and reference == str(other.get('reference') or '').strip().upper())):
                 return False
+    return True
+
+
+def search_covers_invoice(invoice, found_orders):
+    from importar_pedidos import cnpj
+
+    expected_cnpj = cnpj(invoice.get('cnpj'))
+    exact_orders = [
+        order for order in found_orders.values()
+        if cnpj(order.get('supplier_cnpj')) == expected_cnpj and order['items'] and not order.get('items_error')
+    ]
+    if not exact_orders:
+        return False
+    if invoice.get('products'):
+        return priority_orders_cover_invoice(
+            invoice['products'], exact_orders, destination_branch(invoice.get('recipient'))
+        )
     return True
 
 
@@ -865,7 +1057,7 @@ def view_order_items(grid, index, number):
             if not identity or int(identity[1]) != int(number):
                 raise ConsultaIncompleta(f'O F7 não confirmou o pedido {number}.')
             try:
-                return order_items(dialog)
+                return order_items(dialog, order_number=number)
             finally:
                 close_separation(dialog, before)
         time.sleep(.15)
@@ -943,10 +1135,16 @@ def query_invoice(invoice):
         for order in captured:
             number = order['id'].lstrip('0')
             previous = found_orders.get(number)
-            if previous and previous['supplier_cnpj'] != order['supplier_cnpj']:
-                raise ConsultaIncompleta(f'O CNPJ lido para o pedido {number} mudou entre as consultas.')
+            if previous:
+                if previous['supplier_cnpj'] != order['supplier_cnpj']:
+                    raise ConsultaIncompleta(f'O CNPJ lido para o pedido {number} mudou entre as consultas.')
+                if previous.get('items') and not previous.get('items_error'):
+                    if order.get('items_error'):
+                        continue
+                    if order.get('items') and previous['items'] != order['items']:
+                        raise ConsultaIncompleta(f'Os itens lidos para o pedido {number} mudaram entre as consultas.')
             found_orders[number] = order
-        if any(order['items'] for order in found_orders.values()):
+        if search_covers_invoice(invoice, found_orders):
             break
     filters_used = (
         f'aba Pedidos · empresa TODAS · tentativas: {", ".join(tried)} · '
