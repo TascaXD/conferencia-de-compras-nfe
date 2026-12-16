@@ -92,7 +92,9 @@ def instalar_leitor_automatico(acao='Instalando', cancel=None, on_progress=None)
             [str(powershell), '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', str(instalador)],
             stdout=log_file, stderr=subprocess.STDOUT, creationflags=subprocess.CREATE_NO_WINDOW,
         ) as worker:
-            deadline = monotonic() + 120
+            started = monotonic()
+            last_tick = 0
+            deadline = started + 120
             while True:
                 try:
                     worker.wait(timeout=.25)
@@ -107,6 +109,10 @@ def instalar_leitor_automatico(acao='Instalando', cancel=None, on_progress=None)
                             'Tempo limite atingido ao instalar o leitor do Intersig. '
                             'Clique em Continuar para tentar novamente.'
                         )
+                    elapsed = int(monotonic() - started)
+                    if on_progress and elapsed > last_tick:
+                        last_tick = elapsed
+                        on_progress(f'{acao} o leitor do Intersig… ({elapsed}s) Confirme a permissão do Windows se solicitada.')
         if worker.returncode != 0:
             raw = log_path.read_bytes()
             try:

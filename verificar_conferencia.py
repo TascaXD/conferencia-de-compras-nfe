@@ -1979,6 +1979,50 @@ class AuditoriaF7ERobustezTests(unittest.TestCase):
                     handler.close()
                     test_logger.removeHandler(handler)
 
+    def test_progresso_instalacao_leitor_e_barra_continua_na_interface(self):
+        import subprocess
+        import tkinter as tk
+        import autorizacao_leitor as auth
+        from interface_compras import PurchaseView
+
+        class FakeWorker:
+            def __init__(self):
+                self.returncode = 0
+                self.calls = 0
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def wait(self, timeout=None):
+                self.calls += 1
+                if self.calls < 3:
+                    raise subprocess.TimeoutExpired('powershell', timeout)
+                return 0
+
+        updates = []
+        with (patch('autorizacao_leitor.subprocess.Popen', return_value=FakeWorker()),
+              patch('autorizacao_leitor.monotonic', side_effect=[10.0, 10.5, 10.5, 11.2, 11.2])):
+            auth.instalar_leitor_automatico('Atualizando', on_progress=updates.append)
+        self.assertGreaterEqual(len(updates), 2)
+        self.assertIn('(1s)', updates[1])
+
+        root = tk.Tk()
+        root.withdraw()
+        try:
+            view = PurchaseView(root, lambda: None, lambda: None, lambda: None)
+            with patch.object(view.progress, 'start', wraps=view.progress.start) as start_spy:
+                view.render([('body', 'Atualizando o leitor do Intersig…')], {'supplier': 'FORNECEDOR'}, busy=True)
+                view.render([('body', 'Atualizando o leitor do Intersig… (1s)')], {'supplier': 'FORNECEDOR'}, busy=True)
+                self.assertEqual(start_spy.call_count, 1)
+                self.assertEqual(view.section.cget('text'), 'Atualizando o leitor do Intersig…')
+                view.render([('body', 'Concluído')], {'supplier': 'FORNECEDOR'}, busy=False)
+                self.assertFalse(view._progress_running)
+        finally:
+            root.destroy()
+
 
 PILOT_XML = None
 

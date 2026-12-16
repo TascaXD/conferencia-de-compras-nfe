@@ -73,8 +73,9 @@ class PurchaseView:
         self.detail.pack(fill='x')
         info.bind('<Configure>', lambda event: self.detail.configure(wraplength=max(100, event.width - 6)))
         style.configure('Search.Horizontal.TProgressbar', background=ACCENT, troughcolor=LINE,
-                        borderwidth=0, thickness=3)
+                        borderwidth=0, thickness=8)
         self.progress = ttk.Progressbar(main, mode='indeterminate', style='Search.Horizontal.TProgressbar')
+        self._progress_running = False
         self.section_bar = tk.Frame(main, bg=BACKGROUND)
         self.section_bar.pack(fill='x', pady=(18, 10))
         self.section = tk.Label(self.section_bar, text='Resultado da conferência', bg=BACKGROUND, fg=INK,
@@ -152,15 +153,28 @@ class PurchaseView:
         if not busy:
             self.diag_button.pack(side='right', padx=(8, 0))
             self.copy_button.pack(side='right')
-        self.progress.stop()
-        self.progress.pack_forget()
+            self.progress.stop()
+            self.progress.pack_forget()
+            self._progress_running = False
         if busy:
             self.cancel_button.pack(side='right', padx=(0, 10))
-            self.progress.pack(fill='x', before=self.section_bar)
-            self.progress.start(15)
+            if not self._progress_running:
+                self.progress.pack(fill='x', pady=(10, 0), before=self.section_bar)
+                self.progress.start(12)
+                self._progress_running = True
         elif invoice:
             self.resume_button.pack(side='right', padx=(0, 10))
-        self.section.configure(text='Consultando o Intersig…' if busy else 'Resultado da conferência')
+        if busy:
+            status_text = next((line for _, line in blocks if isinstance(line, str)), '')
+            if status_text.startswith('Atualizando o leitor'):
+                section_title = 'Atualizando o leitor do Intersig…'
+            elif status_text.startswith('Instalando o leitor'):
+                section_title = 'Instalando o leitor do Intersig…'
+            else:
+                section_title = 'Consultando o Intersig…'
+        else:
+            section_title = 'Resultado da conferência'
+        self.section.configure(text=section_title)
         self.detail.configure(text=invoice['supplier'] if invoice else 'Conferência de pedidos')
         self.text.configure(state='normal')
         self.text.delete('1.0', 'end')

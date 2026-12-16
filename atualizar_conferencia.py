@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 from shutil import copyfile
 from subprocess import Popen
+import sys
 from tempfile import TemporaryDirectory
 from zipfile import BadZipFile, ZipFile
 
@@ -111,6 +112,38 @@ def substituir_copia(app, destino, temporaria):
         raise
 
 
+def _copiar_com_progresso(origem_zip, destino_zip):
+    total = origem_zip.stat().st_size
+    copiado = 0
+    tty = sys.stdout.isatty()
+    with origem_zip.open('rb') as src, destino_zip.open('wb') as dst:
+        while chunk := src.read(262144):
+            dst.write(chunk)
+            copiado += len(chunk)
+            if tty and total > 0:
+                pct = min(100, int(copiado * 100 / total))
+                cheios = pct // 5
+                barra = '#' * cheios + '.' * (20 - cheios)
+                print(f'\rCopiando arquivos: [{barra}] {pct:3d}%', end='', flush=True)
+    if tty and total > 0:
+        print(flush=True)
+
+
+def _extrair_com_progresso(arquivo, app):
+    if not sys.stdout.isatty():
+        arquivo.extractall(app)
+        return
+    itens = arquivo.infolist()
+    total = len(itens)
+    for indice, info in enumerate(itens, 1):
+        arquivo.extract(info, app)
+        if total > 0 and (indice == total or indice % 10 == 0):
+            pct = min(100, int(indice * 100 / total))
+            print(f'\rPreparando aplicativo: {pct:3d}%', end='', flush=True)
+    if total > 0:
+        print(flush=True)
+
+
 def instalar_versao(origem, cache):
     versao = versao_em(origem)
     destino = cache / versao
@@ -120,10 +153,10 @@ def instalar_versao(origem, cache):
         with TemporaryDirectory(dir=cache) as temp:
             temporaria = Path(temp)
             pacote = temporaria / 'versao.zip'
-            copyfile(origem / 'pacotes' / f'{versao}.zip', pacote)
+            _copiar_com_progresso(origem / 'pacotes' / f'{versao}.zip', pacote)
             app = temporaria / 'app'
             with ZipFile(pacote) as arquivo:
-                arquivo.extractall(app)
+                _extrair_com_progresso(arquivo, app)
             if not versao_completa(app):
                 raise ValueError('O pacote da versão está incompleto.')
             substituir_copia(app, destino, temporaria)
