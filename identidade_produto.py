@@ -10,10 +10,13 @@ MODEL_TOKEN = r'[A-Z0-9]+(?:[._/-]+[A-Z0-9]+)*'
 STRUCTURED_PART_NUMBER = re.compile(r'(?<![\d./-])(?:\d{3}-\d{6}|\d{6,8}-\d{2})(?![\d./-])')
 SPECIFICATION_TOKEN = re.compile(
     r'(?:'
+    r'(?:RTX|GTX|RX|GT)[-.\s]?\d{3,4}(?:\s*(?:TI|SUPER|XT|XTX))?|'
     r'WIN(?:DOWS)?[-.]?\d+(?:[-.]?(?:PRO|HOME|SL))?|WIND\d+(?:[-.]?(?:PRO|HOME))?|'
     r'IR[-._]?\d+M|LGA[-.]?\d+|AM[45]|I[3579](?:/I[3579])+|'
+    r'CAT[567][AE]?(?:/CAT[567][AE]?)+|\d+(?:[.,]\d+)?[KMGT]B/\d+(?:[.,]\d+)?[KMGT]B|'
+    r'NBR[-.]?\d{4,5}|RS[-.]?232|RS[-.]?485|'
     r'\d+(?:[.,]\d+)?X\d+(?:[.,]\d+)?(?:X\d+(?:[.,]\d+)?)?(?:MM|CM|M)?|'
-    r'\d+[.,]\d+-\d+(?:[.,]\d+)?MM|'
+    r'\d+[.,]\d+-\d+(?:[.,]\d+)?MM|\d+[.,]\d+M|'
     r'\d+(?:MT/S|RPM|DPI|DB|ML)|80PLUS|H\.26[45]\+?|1D/2D|RJ-?45(?:/USB)?|T568A/B|'
     r'Q?SFP(?:\+|28|56)?|(?:AX|AC|BE)\d{3,4}|'
     r'\d+/\d+V|\d+V/\d+HZ|(?:BIV(?:OLT)?|BI|\d{2,3}V?)/(?:TS|\d{2,3}V?)|'
@@ -34,6 +37,7 @@ NON_MODEL_PREFIXES = {
     'PRETO', 'BRANCO', 'AZUL', 'VERDE', 'ROSA', 'CINZA', 'PRATA',
     'FONTE', 'NOBREAK', 'MONITOR', 'TECLADO', 'MOUSE', 'CABO', 'TONER', 'CARTUCHO',
     'CAMERA', 'SWITCH', 'PLACA', 'TINTA', 'PAPEL', 'ETIQUETA', 'IMPRESSORA', 'NOTEBOOK',
+    'RTX', 'GTX', 'GT', 'RX', 'ARC', 'XEON', 'RGB', 'ARGB', 'NBR', 'ARUBA', 'GEFORCE', 'RADEON', 'RYZEN',
 }
 SPEC_UNIT_AFTER_SPACE = (
     r'(?:GB|TB|MB|KB|MHZ|GHZ|HZ|MM|CM|MT|MTS|M|W|KW|VA|KVA|V|VAC|VDC|A|MA|MAH|DPI|RPM|DB|ML|LM|POL|'
@@ -43,8 +47,9 @@ COMPUTER_OR_MOTHERBOARD = re.compile(
     r'\b(?:NOTEBOOK|DESKTOP|COMPUTADOR|ALL\s+IN\s+ONE|WORKSTATION|SERVIDOR|PLACA[\s-]+M[AÃ]E)\b'
 )
 CPU_OR_CHIPSET_TOKEN = re.compile(
-    r'^(?:I[3579]-\d{4,5}[A-Z]{0,2}|RYZEN(?:[-._]?\d+[A-Z0-9]*)?|[ABHZX]\d{3}[A-Z]?)$'
+    r'^(?:I[3579]-\d{4,5}[A-Z]{0,2}|RYZEN(?:[-._]?\d+[A-Z0-9]*)?|XEON(?:[-._]?\w+)?|N\d{4}|[ABHZX]\d{3}[A-Z]?)$'
 )
+MOBILE_RYZEN_TOKEN = re.compile(r'^\d{4}[UH]S?X?$')
 CPU_MODEL = re.compile(r'\b(I[3579]-\d{4,5}[A-Z]{0,2})\b')
 
 
@@ -130,8 +135,14 @@ def model_tokens(text):
 
 def linkable_model_tokens(name, tokens=None):
     extracted = set(tokens) if tokens is not None else own_model_tokens(name)
-    if COMPUTER_OR_MOTHERBOARD.search(without_compatibility(name)):
-        return {token for token in extracted if not CPU_OR_CHIPSET_TOKEN.fullmatch(token)}
+    subject = without_compatibility(name)
+    if COMPUTER_OR_MOTHERBOARD.search(subject):
+        has_ryzen_amd = bool(re.search(r'\b(?:RYZEN|AMD)\b', subject))
+        return {
+            token for token in extracted
+            if not CPU_OR_CHIPSET_TOKEN.fullmatch(token)
+            and not (has_ryzen_amd and MOBILE_RYZEN_TOKEN.fullmatch(token))
+        }
     return extracted
 
 
@@ -142,11 +153,11 @@ PRODUCT_TYPE = re.compile(
     r'\b(IMPRESSORA|NOTEBOOK|DESKTOP|COMPUTADOR|PROCESSADOR|MEMORIA|SSD|HDD|HD|PLACA[\s-]+MAE|'
     r'PLACA\s+DE\s+VIDEO|GABINETE|NOBREAK|ESTABILIZADOR|SWITCH|CAMERA|DVR|NVR|COLETOR|ETIQUETA|'
     r'HEADSET|FONE|CONECTOR|PATCH\s+CORD|COOLER|TABLET|CELULAR|SMARTPHONE|MONITOR|ROTEADOR|'
-    r'EQUIPAMENTO|CARTUCHO\s+DE\s+TONER|TONER|CARTUCHO|FONTE|BATERIA|PELICULA|CAPA|SUPORTE|PECA|'
-    r'CABO|ADAPTADOR|TECLADO|CARREGADOR|MOUSE|DISPLAY)\b')
+    r'EQUIPAMENTO|CARTUCHO\s+DE\s+TONER|REFIL\s+DE\s+TINTA|REFIL|TINTA|TONER|CARTUCHO|FONTE|'
+    r'BATERIA|PELICULA|CAPA|SUPORTE|PECA|CABO|ADAPTADOR|TECLADO|CARREGADOR|MOUSE|DISPLAY)\b')
 VARIANT_SUFFIX = r'PRO|PLUS|MAX|MINI|LITE|ULTRA|SE|GT|V\d{1,3}|REV\d{1,3}'
-ACCESSORIES = {'TONER', 'CARTUCHO', 'FONTE', 'BATERIA', 'PELICULA', 'CAPA', 'SUPORTE', 'PECA',
-               'ADAPTADOR', 'CABO', 'TECLADO', 'CARREGADOR', 'MOUSE', 'DISPLAY',
+ACCESSORIES = {'TONER', 'CARTUCHO', 'REFIL', 'TINTA', 'FONTE', 'BATERIA', 'PELICULA', 'CAPA', 'SUPORTE',
+               'PECA', 'ADAPTADOR', 'CABO', 'TECLADO', 'CARREGADOR', 'MOUSE', 'DISPLAY',
                'HEADSET', 'FONE', 'CONECTOR', 'PATCH CORD', 'COOLER', 'GABINETE'}
 GENERIC_COMPAT_TARGETS = (
     r'(?:MONITOR(?:ES)?|TVS?|NOBREAKS?|TRILHO\s+DIN|HDS?|HDDS?|SSDS?|M\.?2|NVME|CAMERAS?|'
@@ -245,13 +256,29 @@ def model_differences(item, row):
     return differences
 
 
-def model_warnings(item, row):
+def _is_truncated_end_prefix(first, second, fiscal_name, ordered_name):
+    a = (first or '').strip().upper()
+    b = (second or '').strip().upper()
+    if not a or not b or a == b:
+        return False
+    if len(a) < len(b):
+        shorter, longer, short_text = a, b, (fiscal_name or '').strip().upper()
+    else:
+        shorter, longer, short_text = b, a, (ordered_name or '').strip().upper()
+    if len(shorter) < 4 or not longer.startswith(shorter) or len(short_text) < 50:
+        return False
+    return bool(re.search(rf'(?:^|[\s-]){re.escape(shorter)}[\s-]*$', short_text))
+
+
+def model_warnings(item, row, same_barcode=False):
     warnings = []
     for fiscal, ordered, suffix in model_differences(item, row):
         if is_strict_homoglyph_match(fiscal, ordered):
             continue
         key_f, key_o = compact_model_key(fiscal), compact_model_key(ordered)
         if key_f and key_f == key_o:
+            continue
+        if same_barcode and _is_truncated_end_prefix(fiscal, ordered, item['name'], row['name']):
             continue
         detail = f' · sem {suffix} no {"pedido" if len(fiscal) > len(ordered) else "XML"}' if suffix else ''
         warnings.append(('note', f'Conferir modelo · SKU {row["sku"]} · NF-e {fiscal}'
@@ -316,9 +343,14 @@ def voltages_match(first, second, same_barcode=False):
         return True
     common = first.keys() & second.keys()
     if not common:
-        if len(first) != 1 or len(second) != 1 or 'unknown' not in first.keys() | second.keys():
+        if 'unknown' not in first.keys() | second.keys():
             return False
-        pairs = [(next(iter(first.values())), next(iter(second.values())))]
+        if len(first) == 1 and 'unknown' in first:
+            pairs = [(first['unknown'], [r for values in second.values() for r in values])]
+        elif len(second) == 1 and 'unknown' in second:
+            pairs = [([r for values in first.values() for r in values], second['unknown'])]
+        else:
+            return False
     else:
         pairs = [(first[role], second[role]) for role in common]
     for a, b in pairs:
@@ -335,10 +367,10 @@ def fiber_counts(name):
 
 def screen_inches(name):
     upper = name.upper()
-    inches = {int(v) for v in re.findall(r'\b(\d{2})\s*(?:"|\'\'|POL(?:EGADAS?)?)\b', upper)}
+    inches = {Decimal(v.replace(',', '.')) for v in re.findall(r'\b(\d{2}(?:[.,]\d)?)\s*(?:"|\'\'|POL(?:EGADAS?)?\b)', upper)}
     if not inches and re.search(r'\b(?:TV|TELEVISOR|SMART\s+TV|MONITOR)\b', upper):
-        inches = {int(v) for v in re.findall(
-            r'\b(2[479]|32|39|40|42|43|48|49|50|55|58|60|65|70|75|77|85|86|98)\b(?!\s*HZ\b)', upper
+        inches = {Decimal(v) for v in re.findall(
+            r'\b(20|22|2[479]|32|34|39|40|42|43|48|49|50|55|58|60|65|70|75|77|85|86|98)\b(?!\s*HZ\b)', upper
         )}
     return inches
 
@@ -420,7 +452,9 @@ def specification_conflicts(fiscal, ordered, same_barcode=False):
             ('potência aparente', lambda name: {Decimal(value.replace(',', '.')) * (1000 if unit == 'KVA' else 1)
                                                 for value, unit in re.findall(r'(\d+(?:[.,]\d+)?)\s*(KVA|VA)\b', name)},
              lambda a, b: a == b),
-            ('tamanho de tela', screen_inches, lambda a, b: a == b),
+            ('tamanho de tela', screen_inches,
+             lambda a, b: a == b or (same_barcode and len(a) == len(b) == 1
+                                     and abs(next(iter(a)) - next(iter(b))) <= Decimal('0.5'))),
             ('comprimento', cable_lengths, lambda a, b: a == b),
             ('lente', camera_lenses, lambda a, b: a == b),
             ('memória', memory_generations, lambda a, b: a == b),
@@ -473,12 +507,18 @@ COLOR_ALIASES = {
 def explicit_variants(name):
     subject = unicodedata.normalize('NFKD', name.upper()).encode('ascii', 'ignore').decode()
     colors = set()
+    cleaned_for_colors = re.sub(r'\b80\s*PLUS\s+(?:WHITE|BRONZE|SILVER|GOLD|PLATINUM|TITANIUM)\b', ' ', subject)
+    if re.search(r'\b(?:WD|WESTERN\s+DIGITAL|HD|HDD|SSD)\b', cleaned_for_colors):
+        cleaned_for_colors = re.sub(r'\bWD\s+(?:BLUE|GREEN|RED|BLACK|PURPLE|GOLD)(?:\s+(?:PRO|PLUS))?\b', ' ', cleaned_for_colors)
+        cleaned_for_colors = re.sub(r'\b(WESTERN\s+DIGITAL\s+)(?:BLUE|GREEN|RED|BLACK|PURPLE|GOLD)(?:\s+(?:PRO|PLUS))?\b', r'\1', cleaned_for_colors)
+        cleaned_for_colors = re.sub(r'\b(?:BLUE|GREEN|RED|BLACK|PURPLE)(?=\s+(?:SATA|NVME|WD\d))', ' ', cleaned_for_colors)
+        cleaned_for_colors = re.sub(r'\b(SATA|NVME|WD\d\w*)\s+(?:BLUE|GREEN|RED|BLACK|PURPLE)\b', r'\1 ', cleaned_for_colors)
     qualified_pt = r'\b(MAGENTA|CIANO|CYAN|AZUL|VERDE|AMAREL[OA]|CINZA)\s+(CLAR[OA]|ESCUR[OA]|LIGHT|PHOTO)\b'
-    for color, qualifier in re.findall(qualified_pt, subject):
+    for color, qualifier in re.findall(qualified_pt, cleaned_for_colors):
         base = COLOR_ALIASES.get(color, color)
         qual = 'CLARO' if qualifier.startswith(('CLAR', 'LIGHT')) else ('ESCURO' if qualifier.startswith('ESCUR') else qualifier)
         colors.add(f'{base} {qual}')
-    cleaned = re.sub(qualified_pt, '', subject)
+    cleaned = re.sub(qualified_pt, '', cleaned_for_colors)
     qualified_en = r'\b(LIGHT|DARK|PHOTO)\s+(MAGENTA|CIANO|CYAN|BLUE|AZUL|GREEN|VERDE|YELLOW|GRAY|GREY|CINZA)\b'
     for qualifier, color in re.findall(qualified_en, cleaned):
         base = COLOR_ALIASES.get(color, color)
@@ -500,7 +540,25 @@ def _normalized_type(match):
     if not match:
         return ''
     value = re.sub(r'\s+', ' ', match[1].replace('-', ' '))
-    return 'TONER' if value == 'CARTUCHO DE TONER' else value
+    if value == 'CARTUCHO DE TONER':
+        return 'TONER'
+    if value == 'REFIL DE TINTA':
+        return 'REFIL'
+    return value
+
+
+def _declared_final_part_numbers(record):
+    name = (record.get('name') or '').upper()
+    parts = set(declared_product_models(record))
+    ending = re.search(r'\s+-\s*([A-Z0-9][A-Z0-9._/-]{4,})\s*$', name)
+    if ending:
+        token = ending[1]
+        if not SPECIFICATION_TOKEN.fullmatch(token) and not PACK_TOKEN.fullmatch(token):
+            parts.add(token)
+    ref = str(record.get('reference') or '').strip().upper()
+    if ref and (ref.isdigit() and len(ref) >= 5 or ref in model_tokens(ref) or STRUCTURED_PART_NUMBER.fullmatch(ref)):
+        parts.add(ref)
+    return parts
 
 
 def product_conflicts(item, row, same_barcode=False, validated_model='', supplier_code=False):
@@ -509,11 +567,9 @@ def product_conflicts(item, row, same_barcode=False, validated_model='', supplie
     if fiscal_type and order_type and fiscal_type != order_type:
         types = {fiscal_type, order_type}
         synonyms = ({'FONTE', 'ADAPTADOR'}, {'FONTE', 'CARREGADOR'}, {'DESKTOP', 'COMPUTADOR'},
-                    {'HD', 'HDD'}, {'HEADSET', 'FONE'})
-        incompatible_pairs = ({'SSD', 'HD'}, {'SSD', 'HDD'}, {'TONER', 'CARTUCHO'},
-                              {'CAMERA', 'DVR'}, {'CAMERA', 'NVR'}, {'DVR', 'NVR'},
-                              {'NOBREAK', 'ESTABILIZADOR'})
-        if (types & ACCESSORIES or types in incompatible_pairs) and types not in synonyms:
+                    {'HD', 'HDD'}, {'HEADSET', 'FONE'}, {'CELULAR', 'SMARTPHONE'},
+                    {'TONER', 'CARTUCHO DE TONER'}, {'REFIL', 'TINTA'})
+        if types not in synonyms:
             return ['produto e acessório de tipos diferentes']
     for record, other in ((item, row), (row, item)):
         targets = model_tokens(record['name']) - own_model_tokens(record['name'])
@@ -557,7 +613,7 @@ def product_conflicts(item, row, same_barcode=False, validated_model='', supplie
     declared = declared_product_models(row)
     fiscal_own = own_model_tokens(item['name'])
     disjoint_declared = False
-    if declared and fiscal_own:
+    if not same_barcode and declared and fiscal_own:
         order_all = linkable_model_tokens(row['name'], declared | own_model_tokens(row['name']))
         fiscal_all = linkable_model_tokens(item['name'], fiscal_own | model_tokens(item['code']))
         is_validated = bool(validated_model and validated_model in declared
@@ -565,10 +621,22 @@ def product_conflicts(item, row, same_barcode=False, validated_model='', supplie
         if order_all and fiscal_all and not is_validated and not any(
                 models_equivalent(om, fm) for om in order_all for fm in fiscal_all):
             disjoint_declared = True
-    has_model_conflict = cpu_conflict or disjoint_declared
+    disjoint_final_parts = False
+    if not same_barcode:
+        fiscal_final = _declared_final_part_numbers(item)
+        order_final = _declared_final_part_numbers(row)
+        if fiscal_final and order_final:
+            is_validated_final = bool(validated_model and validated_model in order_final
+                                      and item['code'].strip().upper() in fiscal_final)
+            if not is_validated_final and not any(
+                    models_equivalent(ff, of) for ff in fiscal_final for of in order_final):
+                disjoint_final_parts = True
+    has_model_conflict = cpu_conflict or disjoint_declared or disjoint_final_parts
     if not has_model_conflict:
         for fiscal_model, ordered_model, _ in model_differences(item, row):
             if models_equivalent(fiscal_model, ordered_model):
+                continue
+            if same_barcode and _is_truncated_end_prefix(fiscal_model, ordered_model, item['name'], row['name']):
                 continue
             if not (validated_model and ordered_model == validated_model
                     and fiscal_model == item['code'].strip().upper()):

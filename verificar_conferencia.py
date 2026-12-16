@@ -2487,6 +2487,144 @@ class BlindagemV30Tests(unittest.TestCase):
             live_source(invoice)
 
 
+class BlindagemV31Tests(unittest.TestCase):
+    def _eval(self, fiscal_item, order_row):
+        invoice = {
+            'key': '1' * 44,
+            'number': '99100',
+            'supplier': 'FORNECEDOR',
+            'cnpj': '12345678000111',
+            'recipient': '04912543000306',
+            'items': [dict(line='1', qty=Decimal(1), unit='UN', **fiscal_item)],
+        }
+        source = {
+            'invoice_key': invoice['key'],
+            'supplier_cnpj': invoice['cnpj'],
+            'complete': True,
+            'orders': [{
+                'id': '99100',
+                'branch': 'FILIAL SC',
+                'supplier_cnpj': invoice['cnpj'],
+                'items': [dict(sku='058541', unit='UND', qty='1.00', **order_row)],
+            }],
+        }
+        return evaluate(invoice, source), '\n'.join(t for _, t in summary_report(invoice, source))
+
+    def test_gpu_chips_cpus_moveis_e_interfaces_nao_vinculam_sem_gtin(self):
+        from identidade_produto import model_tokens
+
+        for token in ('RTX 5080', 'RTX5080TI', 'GTX 1650', 'RX 7600 XT', '0.65M',
+                      'CAT5E/CAT6', '18TB/45TB', 'NBR-14136', 'RS-232', 'RS485'):
+            self.assertEqual(model_tokens(f'PRODUTO {token}'), set(), token)
+
+        casos = [
+            (dict(code='MSI5080', name='PLACA DE VIDEO MSI GEFORCE RTX 5080 16GB GAMING', gtin='SEM GTIN'),
+             dict(gtin='', reference='GV-N5080WF3', name='PLACA DE VIDEO GIGABYTE RTX 5080 16GB WINDFORCE - GV-N5080WF3')),
+            (dict(code='A315', name='NOTEBOOK ACER CELERON N4500 4GB SSD 128GB A315', gtin='SEM GTIN'),
+             dict(gtin='', reference='X515MA', name='NOTEBOOK ASUS CELERON N4500 4GB SSD 128GB - X515MA')),
+            (dict(code='CONV2P', name='CONVERSOR SERIAL USB PARA RS232 2 PORTAS CONV2P', gtin='SEM GTIN'),
+             dict(gtin='', reference='CONV4P', name='CONVERSOR SERIAL USB PARA RS-232 4 PORTAS - CONV4P')),
+        ]
+        for fiscal_item, order_row in casos:
+            with self.subTest(fiscal=fiscal_item['name']):
+                (rows, _, _, _), rendered = self._eval(fiscal_item, order_row)
+                self.assertFalse(rows[0][2].startswith('Vinculado'), rendered)
+                self.assertNotIn('Tudo certo.', rendered)
+
+    def test_80_plus_e_wd_color_lines_nao_geram_falso_conflito_de_cor(self):
+        casos = [
+            (dict(code='F80G', name='FONTE ATX 750W 80 PLUS GOLD PRETO', gtin=GTIN),
+             dict(gtin=GTIN, reference='F80G', name='FONTE ATX 750W 80 PLUS GOLD')),
+            (dict(code='F80W', name='FONTE ATX 500W 80 PLUS WHITE PRETA', gtin=GTIN),
+             dict(gtin=GTIN, reference='F80W', name='FONTE ATX 500W 80 PLUS WHITE')),
+            (dict(code='WD40PURZ', name='HD WD PURPLE 4TB SATA', gtin=GTIN),
+             dict(gtin=GTIN, reference='WD40PURZ', name='HD WESTERN DIGITAL 4TB SATA')),
+            (dict(code='WD40EFAX', name='HD WESTERN DIGITAL RED 4TB', gtin=GTIN),
+             dict(gtin=GTIN, reference='WD40EFAX', name='HD 4TB WD40EFAX')),
+        ]
+        for fiscal_item, order_row in casos:
+            with self.subTest(fiscal=fiscal_item['name']):
+                (rows, _, _, _), rendered = self._eval(fiscal_item, order_row)
+                self.assertEqual(rows[0][2], 'Vinculado ao pedido 99100', rendered)
+                self.assertIn('Tudo certo.', rendered)
+
+    def test_gtin_valido_aceita_truncamento_60_chars_e_disjoint_declared(self):
+        casos = [
+            (dict(code='KCP556SD8/32', name='MEMORIA KINGSTON 32GB DDR5 5600MT/S SODIMM NOTEBOOK - KCP556S', gtin=GTIN),
+             dict(gtin=GTIN, reference='KCP556SD8/32', name='MEMORIA 32GB DDR5 - KCP556SD8/32')),
+            (dict(code='RM-D4-8G', name='MEMORIA DESKTOP 8GB DDR4 3200MHZ GAMER PRETA - RM-D4-8G-3200', gtin=GTIN),
+             dict(gtin=GTIN, reference='RM-D4-8G-3200-RGB', name='MEMORIA 8GB DDR4 - RM-D4-8G-3200-RGB')),
+            (dict(code='221V8LBW3', name='MONITOR PHILIPS LED 21.5 POL FULL HD HDMI VGA PRETO - 221V8LBW', gtin=GTIN),
+             dict(gtin=GTIN, reference='221V8LBW3', name='MONITOR 21.5 POL - 221V8LBW3')),
+            (dict(code='COD-ALT', name='SWITCH GERENCIAVEL 24 PORTAS GIGABIT PRETO MODELO SG2400X', gtin=GTIN),
+             dict(gtin=GTIN, reference='INT-998877', name='SWITCH 24 PORTAS GIGABIT - INT-998877')),
+        ]
+        for fiscal_item, order_row in casos:
+            with self.subTest(fiscal=fiscal_item['name']):
+                (rows, _, _, _), rendered = self._eval(fiscal_item, order_row)
+                self.assertEqual(rows[0][2], 'Vinculado ao pedido 99100', rendered)
+                self.assertIn('Tudo certo.', rendered)
+                self.assertNotIn('Conferir modelo', rendered)
+
+    def test_product_type_incompativel_por_padrao_e_part_numbers_finais(self):
+        bloqueados = [
+            (dict(code='X1', name='NOTEBOOK ACER I5', gtin=GTIN),
+             dict(gtin=GTIN, reference='X1', name='PLACA DE VIDEO RTX 4060')),
+            (dict(code='X2', name='PROCESSADOR INTEL I5', gtin=GTIN),
+             dict(gtin=GTIN, reference='X2', name='HD SATA 1TB')),
+            (dict(code='X3', name='MEMORIA DDR4 8GB', gtin=GTIN),
+             dict(gtin=GTIN, reference='X3', name='SSD NVME 500GB')),
+            (dict(code='X4', name='REFIL DE TINTA PRETO', gtin=GTIN),
+             dict(gtin=GTIN, reference='X4', name='IMPRESSORA TANQUE DE TINTA')),
+            (dict(code='EDA52', name='COLETOR HONEYWELL EDA52 - EDA52-11A034N21R', gtin='SEM GTIN'),
+             dict(gtin='', reference='EDA52-00AE61N21R', name='COLETOR HONEYWELL EDA52 - EDA52-00AE61N21R')),
+            (dict(code='VHD3220', name='CAMERA INTELBRAS VHD 3220 - 4560042', gtin='SEM GTIN'),
+             dict(gtin='', reference='4560054', name='CAMERA INTELBRAS VHD 3220 - 4560054')),
+        ]
+        for fiscal_item, order_row in bloqueados:
+            with self.subTest(fiscal=fiscal_item['name'], ordered=order_row['name']):
+                (rows, _, _, _), rendered = self._eval(fiscal_item, order_row)
+                self.assertFalse(rows[0][2].startswith('Vinculado'), rendered)
+                self.assertNotIn('Tudo certo.', rendered)
+
+    def test_tensao_entrada_saida_polegadas_decimais_e_tapplication_ts(self):
+        # Tensão sem rótulo vs ENTRADA/SAIDA
+        (rows, _, _, _), rendered = self._eval(
+            dict(code='POE24', name='FONTE POE 24V 110/220V', gtin=GTIN),
+            dict(gtin=GTIN, reference='POE24', name='FONTE POE ENTRADA 100-240V SAIDA 24V'),
+        )
+        self.assertEqual(rows[0][2], 'Vinculado ao pedido 99100', rendered)
+        self.assertIn('Tudo certo.', rendered)
+
+        # 21,5" vs 23,8" bloqueado
+        (rows, _, _, _), rendered = self._eval(
+            dict(code='MON1', name='MONITOR 21,5" FULL HD', gtin=GTIN),
+            dict(gtin=GTIN, reference='MON1', name='MONITOR 23,8" FULL HD'),
+        )
+        self.assertFalse(rows[0][2].startswith('Vinculado'), rendered)
+
+        # 23,8" vs 24" compatível quando GTIN é igual
+        (rows, _, _, _), rendered = self._eval(
+            dict(code='MON2', name='MONITOR 23,8" FULL HD', gtin=GTIN),
+            dict(gtin=GTIN, reference='MON2', name='MONITOR 24 POL FULL HD'),
+        )
+        self.assertEqual(rows[0][2], 'Vinculado ao pedido 99100', rendered)
+
+        # pids_por_janela_intersig aceita TApplication mesmo invisível
+        import origem_intersig as origem
+        with (patch.object(origem.c.windll.user32, 'EnumWindows', side_effect=lambda cb, _: (cb(101, 0), 1)[1]),
+              patch.object(origem.c.windll.user32, 'IsWindowVisible', return_value=0),
+              patch.object(origem.c.windll.user32, 'GetClassNameW',
+                           side_effect=lambda h, buf, sz: setattr(buf, 'value', 'TApplication')),
+              patch.object(origem.c.windll.user32, 'GetWindowTextW',
+                           side_effect=lambda h, buf, sz: setattr(buf, 'value', 'INTERSIG Vendas')),
+              patch.object(origem.c.windll.user32, 'GetWindowThreadProcessId',
+                           side_effect=lambda h, p: setattr(p._obj, 'value', 777) or 1),
+              patch.object(origem.c.windll.kernel32, 'ProcessIdToSessionId',
+                           side_effect=lambda pid, s: setattr(s._obj, 'value', 3) or 1)):
+            self.assertEqual(origem.pids_por_janela_intersig(3), [777])
+
+
 PILOT_XML = None
 
 

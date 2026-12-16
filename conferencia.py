@@ -673,7 +673,7 @@ def candidate_blocks(selection, orders, item):
             reference = row.get('reference') or 'não informada'
             blocks.append(('body', f'Candidato · SKU {row["sku"]} · Ref. {reference} · '
                                    f'Pedido {order["id"]} · {row["name"]}'))
-            blocks.extend(model_warnings(item, row))
+            blocks.extend(model_warnings(item, row, same_barcode=bool(gtin(item.get('gtin')) and gtin(item.get('gtin')) == gtin(row.get('gtin')))))
     return blocks
 
 
@@ -875,7 +875,7 @@ def related_order_blocks(invoice, source, assigned_lines=()):
                                f'NF-e {short_quantity(item["qty"])} {item["unit"]} · {item["name"]}.'))
             else:
                 blocks.append(('body', f'SKU {row["sku"]} · {item["name"]} · {status}.'))
-            blocks.extend(model_warnings(item, row))
+            blocks.extend(model_warnings(item, row, same_barcode=bool(gtin(item.get('gtin')) and gtin(item.get('gtin')) == gtin(row.get('gtin')))))
             if status.startswith('Verificar SKU'):
                 continue
             label = 'Conferir unidade' if unit_key(unit) != unit_key(item['unit']) else 'Quantidades'
@@ -959,7 +959,8 @@ def summary_report(invoice, source):
         for item, sku, _ in rows:
             matched_row = item.get('matched_row') or item.get('link', {}).get('row')
             if matched_row:
-                item_model_warnings = model_warnings(item, matched_row)
+                same_gtin = bool(gtin(item.get('gtin')) and gtin(item.get('gtin')) == gtin(matched_row.get('gtin')))
+                item_model_warnings = model_warnings(item, matched_row, same_barcode=same_gtin)
                 order_model_warnings.extend(item_model_warnings)
                 blocks.extend(item_model_warnings)
                 for fiscal, ordered, _ in model_differences(item, matched_row):

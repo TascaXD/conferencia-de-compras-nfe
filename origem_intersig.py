@@ -68,11 +68,11 @@ def pids_por_janela_intersig(sessao_atual):
 
     @callback
     def visitar(handle, _):
-        if not user32.IsWindowVisible(handle):
-            return True
         classe = c.create_unicode_buffer(64)
         user32.GetClassNameW(handle, classe, len(classe))
-        if classe.value != 'TForm_Menu':
+        if classe.value not in ('TForm_Menu', 'TApplication'):
+            return True
+        if classe.value == 'TForm_Menu' and not user32.IsWindowVisible(handle):
             return True
         titulo = c.create_unicode_buffer(256)
         user32.GetWindowTextW(handle, titulo, len(titulo))
