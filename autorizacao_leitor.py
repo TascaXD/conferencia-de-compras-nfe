@@ -6,6 +6,7 @@ import json
 from multiprocessing.connection import PipeConnection
 import os
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 from time import monotonic
@@ -83,7 +84,7 @@ def instalar_leitor_automatico(acao='Instalando', cancel=None, on_progress=None)
     if not instalador.is_file():
         raise ValueError('O instalador do leitor do Intersig não foi encontrado na pasta do aplicativo.')
     if on_progress:
-        on_progress(f'{acao} o leitor do Intersig… Confirme a permissão do Windows se solicitada.')
+        on_progress(f'{acao} o leitor do Intersig… 5% · Iniciando instalador…')
     powershell = (Path(os.environ.get('SystemRoot', r'C:\Windows'))
                   / 'System32' / 'WindowsPowerShell' / 'v1.0' / 'powershell.exe')
     with tempfile.TemporaryDirectory() as directory:
@@ -93,6 +94,8 @@ def instalar_leitor_automatico(acao='Instalando', cancel=None, on_progress=None)
             stdout=log_file, stderr=subprocess.STDOUT, creationflags=subprocess.CREATE_NO_WINDOW,
         ) as worker:
             started = monotonic()
+            last_pct = 5
+            last_stage = 'Iniciando instalador…'
             last_tick = 0
             deadline = started + 120
             while True:
@@ -109,10 +112,20 @@ def instalar_leitor_automatico(acao='Instalando', cancel=None, on_progress=None)
                             'Tempo limite atingido ao instalar o leitor do Intersig. '
                             'Clique em Continuar para tentar novamente.'
                         )
-                    elapsed = int(monotonic() - started)
-                    if on_progress and elapsed > last_tick:
-                        last_tick = elapsed
-                        on_progress(f'{acao} o leitor do Intersig… ({elapsed}s) Confirme a permissão do Windows se solicitada.')
+                    if on_progress:
+                        try:
+                            text = log_path.read_text(encoding='utf-8', errors='replace')
+                        except OSError:
+                            text = ''
+                        matches = re.findall(r'^PROGRESSO:(\d+):(.+)$', text, flags=re.M)
+                        if matches:
+                            last_pct = min(100, int(matches[-1][0]))
+                            last_stage = matches[-1][1].strip()
+                        elapsed = int(monotonic() - started)
+                        if matches or elapsed > last_tick:
+                            last_tick = elapsed
+                            suffix = f' ({elapsed}s)' if elapsed >= 2 and last_pct >= 80 else ''
+                            on_progress(f'{acao} o leitor do Intersig… {last_pct}% · {last_stage}{suffix}')
         if worker.returncode != 0:
             raw = log_path.read_bytes()
             try:

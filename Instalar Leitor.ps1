@@ -7,9 +7,11 @@ $targetName = "ConferenciaComprasLeitor-v$readerVersion"
 $readerStage = Join-Path ([IO.Path]::GetTempPath()) ('conferencia-leitor-' + [Guid]::NewGuid().ToString('N'))
 $null = New-Item -ItemType Directory -Path $readerStage
 $readerZip = Join-Path $readerStage 'leitor.zip'
+Write-Output 'PROGRESSO:5:Iniciando instalador do leitor…'
 try {
     & $python -B -X utf8 (Join-Path $PSScriptRoot 'preparar_leitor.py') $readerZip
     if ($LASTEXITCODE -ne 0) { throw 'Falha ao montar o pacote do leitor.' }
+    Write-Output 'PROGRESSO:70:Verificando instalação atual…'
     $programFiles = [Environment]::GetFolderPath([Environment+SpecialFolder]::ProgramFiles)
     if ([string]::IsNullOrWhiteSpace($programFiles)) { throw 'A pasta Arquivos de Programas não foi localizada.' }
     $existingTarget = Join-Path $programFiles $targetName
@@ -106,9 +108,10 @@ try {
     $installCode = $installCode.Replace('ZIP_PLACEHOLDER', $readerZip.Replace("'", "''")).Replace('HASH_PLACEHOLDER', $digest).Replace('TARGET_NAME_PLACEHOLDER', $targetName.Replace("'", "''"))
     $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($installCode))
     $windowsPowerShell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    Write-Output 'PROGRESSO:80:Aguardando permissão do Windows (UAC) e instalando…'
     $process = Start-Process -FilePath $windowsPowerShell -ArgumentList @('-NoProfile','-NonInteractive','-EncodedCommand',$encoded) -Verb RunAs -WindowStyle Hidden -PassThru -Wait
     switch ($process.ExitCode) {
-        0 { Write-Output 'Leitor instalado.' }
+        0 { Write-Output 'PROGRESSO:100:Leitor atualizado.' ; Write-Output 'Leitor instalado.' }
         21 { throw 'A pasta Arquivos de Programas não foi localizada.' }
         22 { Write-Output 'Esta versão já está instalada com o mesmo conteúdo.' }
         23 { throw 'O conteúdo do pacote mudou antes da instalação.' }

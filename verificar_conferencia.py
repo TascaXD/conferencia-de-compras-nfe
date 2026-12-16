@@ -1986,9 +1986,10 @@ class AuditoriaF7ERobustezTests(unittest.TestCase):
         from interface_compras import PurchaseView
 
         class FakeWorker:
-            def __init__(self):
+            def __init__(self, log_holder):
                 self.returncode = 0
                 self.calls = 0
+                self.log_holder = log_holder
 
             def __enter__(self):
                 return self
@@ -1998,28 +1999,61 @@ class AuditoriaF7ERobustezTests(unittest.TestCase):
 
             def wait(self, timeout=None):
                 self.calls += 1
-                if self.calls < 3:
+                if self.calls == 1:
+                    self.log_holder['path'].write_text('PROGRESSO:45:Preparando pacote do leitor…\n', encoding='utf-8')
+                    raise subprocess.TimeoutExpired('powershell', timeout)
+                if self.calls == 2:
+                    self.log_holder['path'].write_text('PROGRESSO:80:Aguardando permissão do Windows (UAC) e instalando…\n', encoding='utf-8')
                     raise subprocess.TimeoutExpired('powershell', timeout)
                 return 0
 
+        log_holder = {}
+        real_open = Path.open
+
+        def capture_popen(cmd, stdout=None, **kwargs):
+            return FakeWorker(log_holder)
+
+        class FakeTempDir:
+            def __init__(self, path):
+                self.path = path
+
+            def __enter__(self):
+                log_holder['path'] = self.path / 'instalacao.log'
+                return str(self.path)
+
+            def __exit__(self, *args):
+                return False
+
         updates = []
-        with (patch('autorizacao_leitor.subprocess.Popen', return_value=FakeWorker()),
-              patch('autorizacao_leitor.monotonic', side_effect=[10.0, 10.5, 10.5, 11.2, 11.2])):
-            auth.instalar_leitor_automatico('Atualizando', on_progress=updates.append)
-        self.assertGreaterEqual(len(updates), 2)
-        self.assertIn('(1s)', updates[1])
+        with TemporaryDirectory() as tmp:
+            with (patch('autorizacao_leitor.tempfile.TemporaryDirectory', return_value=FakeTempDir(Path(tmp))),
+                  patch('autorizacao_leitor.subprocess.Popen', side_effect=capture_popen),
+                  patch('autorizacao_leitor.monotonic', side_effect=[10.0, 10.5, 10.5, 12.2, 12.2])):
+                auth.instalar_leitor_automatico('Atualizando', on_progress=updates.append)
+        self.assertTrue(any('5%' in item for item in updates))
+        self.assertTrue(any('45%' in item for item in updates))
+        self.assertTrue(any('80%' in item and '(2s)' in item for item in updates))
 
         root = tk.Tk()
         root.withdraw()
         try:
             view = PurchaseView(root, lambda: None, lambda: None, lambda: None)
+            title = ('title', 'NF-e 2632380 · FILIAL SC')
+            view.render([title, ('body', 'Atualizando o leitor do Intersig… 45% · Preparando pacote')],
+                        {'supplier': 'FORNECEDOR'}, busy=True)
+            self.assertEqual(str(view.progress.cget('mode')), 'determinate')
+            self.assertEqual(float(view.progress['value']), 45.0)
+            self.assertEqual(view.progress_label.cget('text'), '45%')
+            self.assertEqual(view.section.cget('text'), 'Atualizando o leitor do Intersig…')
+
             with patch.object(view.progress, 'start', wraps=view.progress.start) as start_spy:
-                view.render([('body', 'Atualizando o leitor do Intersig…')], {'supplier': 'FORNECEDOR'}, busy=True)
-                view.render([('body', 'Atualizando o leitor do Intersig… (1s)')], {'supplier': 'FORNECEDOR'}, busy=True)
+                view.render([title, ('body', 'Buscando pedidos no Intersig…')], {'supplier': 'FORNECEDOR'}, busy=True)
+                view.render([title, ('body', 'Lendo F7…')], {'supplier': 'FORNECEDOR'}, busy=True)
                 self.assertEqual(start_spy.call_count, 1)
-                self.assertEqual(view.section.cget('text'), 'Atualizando o leitor do Intersig…')
-                view.render([('body', 'Concluído')], {'supplier': 'FORNECEDOR'}, busy=False)
-                self.assertFalse(view._progress_running)
+                self.assertEqual(str(view.progress.cget('mode')), 'indeterminate')
+                self.assertEqual(view.progress_label.cget('text'), '')
+            view.render([title, ('body', 'Concluído')], {'supplier': 'FORNECEDOR'}, busy=False)
+            self.assertFalse(view._progress_running)
         finally:
             root.destroy()
 

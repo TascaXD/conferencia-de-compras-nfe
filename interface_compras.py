@@ -73,9 +73,14 @@ class PurchaseView:
         self.detail.pack(fill='x')
         info.bind('<Configure>', lambda event: self.detail.configure(wraplength=max(100, event.width - 6)))
         style.configure('Search.Horizontal.TProgressbar', background=ACCENT, troughcolor=LINE,
-                        borderwidth=0, thickness=8)
-        self.progress = ttk.Progressbar(main, mode='indeterminate', style='Search.Horizontal.TProgressbar')
+                        borderwidth=0, thickness=12)
+        self.progress_bar_frame = tk.Frame(main, bg=BACKGROUND)
+        self.progress = ttk.Progressbar(self.progress_bar_frame, mode='indeterminate',
+                                        style='Search.Horizontal.TProgressbar')
+        self.progress_label = tk.Label(self.progress_bar_frame, text='', font=(BOLD, 10),
+                                       bg=BACKGROUND, fg=INK, width=5, anchor='e')
         self._progress_running = False
+        self._progress_mode = 'indeterminate'
         self.section_bar = tk.Frame(main, bg=BACKGROUND)
         self.section_bar.pack(fill='x', pady=(18, 10))
         self.section = tk.Label(self.section_bar, text='Resultado da conferência', bg=BACKGROUND, fg=INK,
@@ -154,18 +159,39 @@ class PurchaseView:
             self.diag_button.pack(side='right', padx=(8, 0))
             self.copy_button.pack(side='right')
             self.progress.stop()
-            self.progress.pack_forget()
+            self.progress_bar_frame.pack_forget()
+            self.progress_label.configure(text='')
             self._progress_running = False
+            self._progress_mode = 'indeterminate'
         if busy:
             self.cancel_button.pack(side='right', padx=(0, 10))
+            status_text = next((line for tag, line in blocks if tag != 'title' and isinstance(line, str)), '')
+            import re
+            pct_match = re.search(r'(\d{1,3})%', status_text)
             if not self._progress_running:
-                self.progress.pack(fill='x', pady=(10, 0), before=self.section_bar)
-                self.progress.start(12)
+                self.progress.pack(side='left', fill='x', expand=True)
+                self.progress_label.pack(side='right', padx=(8, 0))
+                self.progress_bar_frame.pack(fill='x', pady=(10, 0), before=self.section_bar)
                 self._progress_running = True
+            if pct_match:
+                pct = min(100, int(pct_match[1]))
+                if self._progress_mode != 'determinate':
+                    self.progress.stop()
+                    self.progress.configure(mode='determinate', maximum=100)
+                    self._progress_mode = 'determinate'
+                self.progress['value'] = pct
+                self.progress_label.configure(text=f'{pct}%')
+            else:
+                if self._progress_mode != 'indeterminate':
+                    self.progress.configure(mode='indeterminate')
+                    self.progress.start(12)
+                    self._progress_mode = 'indeterminate'
+                elif str(self.progress.cget('mode')) == 'indeterminate' and not self.progress['value']:
+                    self.progress.start(12)
+                self.progress_label.configure(text='')
         elif invoice:
             self.resume_button.pack(side='right', padx=(0, 10))
         if busy:
-            status_text = next((line for _, line in blocks if isinstance(line, str)), '')
             if status_text.startswith('Atualizando o leitor'):
                 section_title = 'Atualizando o leitor do Intersig…'
             elif status_text.startswith('Instalando o leitor'):

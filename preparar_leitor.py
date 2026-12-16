@@ -53,26 +53,43 @@ def verificar_destino_instalado(destino, pacote_zip):
     return 'igual' if hashes_pasta(destino) == hashes_pacote(Path(pacote_zip)) else 'diferente'
 
 
-def incluir_pasta(arquivo, pasta, destino):
+def listar_pasta(pasta, destino):
+    itens = []
     for path in sorted(pasta.rglob('*')):
         relative = path.relative_to(pasta)
         if path.is_file() and not IGNORAR.intersection(relative.parts):
-            arquivo.write(path, destino / relative)
+            itens.append((path, (destino / relative).as_posix()))
+    return itens
+
+
+def incluir_pasta(arquivo, pasta, destino):
+    for path, destino_arquivo in listar_pasta(pasta, destino):
+        arquivo.write(path, destino_arquivo)
 
 
 def preparar(destino):
-    with ZipFile(destino, 'x', compression=ZIP_DEFLATED) as arquivo:
+    entradas = [
+        (PYTHON / nome, nome)
         for nome in ('python.exe', 'pythonw.exe', 'python3.dll', 'python314.dll',
-                     'vcruntime140_1.dll', 'vcruntime140.dll', 'LICENSE.txt'):
-            arquivo.write(PYTHON / nome, nome)
+                     'vcruntime140_1.dll', 'vcruntime140.dll', 'LICENSE.txt')
+    ]
+    entradas.extend(listar_pasta(PYTHON / 'Lib', Path('Lib')))
+    entradas.extend(listar_pasta(PYTHON / 'DLLs', Path('DLLs')))
+    entradas.extend(listar_pasta(PROJETO / 'bibliotecas' / 'winrt', Path('bibliotecas/winrt')))
+    entradas.extend(listar_pasta(Path(PIL.__file__).resolve().parent, Path('bibliotecas/PIL')))
+    entradas.append((PROJETO / 'bibliotecas' / 'typing_extensions.py', 'bibliotecas/typing_extensions.py'))
+    entradas.extend((PROJETO / nome, nome) for nome in ARQUIVOS)
+
+    total = len(entradas)
+    ultimo_pct = -1
+    with ZipFile(destino, 'x', compression=ZIP_DEFLATED) as arquivo:
         arquivo.writestr('python314._pth', '.\nLib\nDLLs\nbibliotecas\n')
-        incluir_pasta(arquivo, PYTHON / 'Lib', Path('Lib'))
-        incluir_pasta(arquivo, PYTHON / 'DLLs', Path('DLLs'))
-        incluir_pasta(arquivo, PROJETO / 'bibliotecas' / 'winrt', Path('bibliotecas/winrt'))
-        incluir_pasta(arquivo, Path(PIL.__file__).resolve().parent, Path('bibliotecas/PIL'))
-        arquivo.write(PROJETO / 'bibliotecas' / 'typing_extensions.py', 'bibliotecas/typing_extensions.py')
-        for nome in ARQUIVOS:
-            arquivo.write(PROJETO / nome, nome)
+        for indice, (origem, destino_arquivo) in enumerate(entradas, 1):
+            arquivo.write(origem, destino_arquivo)
+            pct = 15 + int(indice * 50 / max(1, total))
+            if pct >= ultimo_pct + 3 or indice == total:
+                ultimo_pct = pct
+                print(f'PROGRESSO:{pct}:Preparando pacote do leitor…', flush=True)
 
 
 if __name__ == '__main__':
