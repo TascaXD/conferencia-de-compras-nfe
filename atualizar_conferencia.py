@@ -185,6 +185,12 @@ def escolher_versao(origem, cache, copia_inicial):
 
 
 def origem_configurada(instalacao):
+    env_origin = os.environ.get('CONFERENCIA_ORIGEM_ATUALIZACAO', '').strip()
+    if env_origin:
+        origin = Path(env_origin)
+        if not origin.is_absolute():
+            raise ValueError('Informe um caminho absoluto em CONFERENCIA_ORIGEM_ATUALIZACAO.')
+        return origin
     config = instalacao / 'origem_atualizacao.txt'
     try:
         value = config.read_text(encoding='utf-8-sig').strip()

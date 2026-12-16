@@ -16,6 +16,37 @@ import consultar_intersig as reader
 CAMINHO_VENDAS = Path(r'C:/Intersig/VENDAS.exe')
 
 
+def tem_janela_intersig(pid):
+    user32 = c.windll.user32
+    callback = c.WINFUNCTYPE(w.BOOL, w.HWND, w.LPARAM)
+    user32.EnumWindows.argtypes = (callback, w.LPARAM)
+    user32.GetClassNameW.argtypes = (w.HWND, w.LPWSTR, c.c_int)
+    user32.GetWindowTextW.argtypes = (w.HWND, w.LPWSTR, c.c_int)
+    user32.GetWindowThreadProcessId.argtypes = (w.HWND, c.POINTER(w.DWORD))
+    encontrada = False
+
+    @callback
+    def visitar(handle, _):
+        nonlocal encontrada
+        janela_pid = w.DWORD()
+        user32.GetWindowThreadProcessId(handle, c.byref(janela_pid))
+        if janela_pid.value != pid:
+            return True
+        classe = c.create_unicode_buffer(64)
+        user32.GetClassNameW(handle, classe, len(classe))
+        if classe.value not in ('TForm_Menu', 'TApplication'):
+            return True
+        titulo = c.create_unicode_buffer(256)
+        user32.GetWindowTextW(handle, titulo, len(titulo))
+        if 'INTERSIG' in titulo.value.upper():
+            encontrada = True
+            return False
+        return True
+
+    user32.EnumWindows(visitar, 0)
+    return encontrada
+
+
 def diagnosticar_vendas(pid):
     if type(pid) is not int or not 0 < pid < 2**32:
         return 'O identificador do processo do Intersig na solicitação é inválido.'
@@ -40,9 +71,15 @@ def diagnosticar_vendas(pid):
         if not kernel.QueryFullProcessImageNameW(process, 0, path, c.byref(size)):
             return 'Não foi possível consultar o caminho do executável do Intersig.'
         encontrado = Path(path.value)
+        if encontrado.name.casefold() != 'vendas.exe' and not tem_janela_intersig(pid):
+            return (f'O executável encontrado ({encontrado}) não corresponde ao INTERSIG Vendas '
+                    'nesta sessão do Windows.')
         if encontrado != CAMINHO_VENDAS:
-            return (f'O executável do Intersig encontrado foi {encontrado}, '
-                    f'diferente do caminho esperado {CAMINHO_VENDAS}.')
+            try:
+                from diagnostico import registrar_evento
+                registrar_evento('leitor_executavel', nivel='INFO', motivo=f'Executável detectado: {encontrado}')
+            except Exception:
+                pass
         return ''
     finally:
         kernel.CloseHandle(process)

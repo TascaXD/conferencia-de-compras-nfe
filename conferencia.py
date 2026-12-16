@@ -16,10 +16,11 @@ from importar_pedidos import (DESTINATION_BRANCHES, cnpj, confirmed_description_
                              import_orders, supplier_relationship)
 
 
-from identidade_produto import (PACK_TOKEN, pack_sizes, pack_unit, declared_product_models, homoglyph_model_key,
-                                 invoice_models, is_strict_homoglyph_match, model_differences,
-                                 model_tokens, model_warnings, own_model_tokens, product_conflicts,
-                                 suffix_difference, without_compatibility)
+from identidade_produto import (PACK_TOKEN, pack_sizes, pack_unit, compact_model_key,
+                                 declared_product_models, homoglyph_model_key,
+                                 invoice_models, is_strict_homoglyph_match, linkable_model_tokens,
+                                 model_differences, model_tokens, model_warnings, own_model_tokens,
+                                 product_conflicts, suffix_difference, without_compatibility)
 
 ROOT = Path(__file__).resolve().parent
 LOGGER = logging.getLogger('conferencia')
@@ -210,6 +211,15 @@ def recipient_warning(invoice):
     return f'{warning} CNPJ informado no XML: {supplied}.' if supplied else warning + ' CNPJ ausente no XML.'
 
 
+def internal_transfer_warning(invoice):
+    origin = destination_branch(invoice.get('cnpj'))
+    if not origin:
+        return ''
+    destination = destination_branch(invoice.get('recipient')) or 'destino desconhecido'
+    return (f'NF-e de transferência interna da Syma ({origin} → {destination}). '
+            'Este aplicativo confere apenas compras de fornecedores externos.')
+
+
 def invoice_title(invoice):
     title = f'NF-e {invoice["number"]}'
     branch = destination_branch(invoice.get('recipient'))
@@ -243,6 +253,7 @@ def evaluate_with_differences(invoice, source, choices=None):
     homoglyph_models = defaultdict(set)
     mentioned_models = defaultdict(set)
     compatibility_models = defaultdict(set)
+    compact_models = defaultdict(set)
     order_ids = set()
     for product in products.values():
         if gtin(product.get('gtin')):
@@ -266,18 +277,23 @@ def evaluate_with_differences(invoice, source, choices=None):
             if reference:
                 order_references[reference].add(sku)
             own_models = own_model_tokens(row['name'])
-            for model in own_models:
+            linkable_own = linkable_model_tokens(row['name'], own_models)
+            for model in linkable_own:
                 description_models[model].add(sku)
                 if key := homoglyph_model_key(model):
                     homoglyph_models[key].add(sku)
+                if ckey := compact_model_key(model):
+                    compact_models[ckey].add(sku)
             for model in model_tokens(row['name']):
                 mentioned_models[model].add(sku)
                 if model not in own_models:
                     compatibility_models[model].add(sku)
-            for model in declared_product_models(row):
+            for model in linkable_model_tokens(row['name'], declared_product_models(row)):
                 declared_models[model].add(sku)
                 if key := homoglyph_model_key(model):
                     homoglyph_models[key].add(sku)
+                if ckey := compact_model_key(model):
+                    compact_models[ckey].add(sku)
     destination = destination_branch(invoice.get('recipient'))
     results, actions, observations, provisional = [], [], [], []
     holds = set()
@@ -301,6 +317,7 @@ def evaluate_with_differences(invoice, source, choices=None):
         if PACK_TOKEN.fullmatch(item['code'].strip().upper()):
             reference = set()
         exact_model_skus = set()
+        linkable_fiscal = linkable_model_tokens(item['name'])
         if not code:
             invoice_code = item['code'].strip().upper()
             if invoice_code in model_tokens(invoice_code):
@@ -308,16 +325,22 @@ def evaluate_with_differences(invoice, source, choices=None):
                 exact_model_skus.update(description_models.get(invoice_code, ()))
                 if not exact_model_skus and (key := homoglyph_model_key(invoice_code)):
                     exact_model_skus.update(homoglyph_models.get(key, ()))
-            for invoice_model in own_model_tokens(item['name']):
+                if not exact_model_skus and (ckey := compact_model_key(invoice_code)):
+                    exact_model_skus.update(compact_models.get(ckey, ()))
+            for invoice_model in linkable_fiscal:
                 matched = declared_models.get(invoice_model, set()) | description_models.get(invoice_model, set())
                 if not matched and (key := homoglyph_model_key(invoice_model)):
                     matched = homoglyph_models.get(key, set())
+                if not matched and (ckey := compact_model_key(invoice_model)):
+                    matched = compact_models.get(ckey, set())
                 exact_model_skus.update(matched)
         elif not barcode:
-            for invoice_model in own_model_tokens(item['name']):
+            for invoice_model in linkable_fiscal:
                 matched = declared_models.get(invoice_model, set()) | description_models.get(invoice_model, set())
                 if not matched and (key := homoglyph_model_key(invoice_model)):
                     matched = homoglyph_models.get(key, set())
+                if not matched and (ckey := compact_model_key(invoice_model)):
+                    matched = compact_models.get(ckey, set())
                 for candidate_sku in matched:
                     if not codes[candidate_sku]:
                         exact_model_skus.add(candidate_sku)
@@ -685,12 +708,14 @@ def related_products(order_item, invoice_items):
         supplier_code = item['code'].strip().upper()
         raw_reference = str(order_item.get('reference') or '').strip().upper()
         shared_reference = not PACK_TOKEN.fullmatch(raw_reference) and matches_product_reference(reference, item)
-        all_order_models = models | description_models
-        item_own_models = own_model_tokens(item['name'])
+        all_order_models = linkable_model_tokens(order_item['name'], models | description_models)
+        item_own_models = linkable_model_tokens(item['name'])
         same_model = not invoice_gtin and (
             supplier_code in all_order_models
             or bool(all_order_models & item_own_models)
-            or any(is_strict_homoglyph_match(fm, om) for fm in item_own_models for om in all_order_models)
+            or any(is_strict_homoglyph_match(fm, om) or (
+                compact_model_key(fm) and compact_model_key(fm) == compact_model_key(om)
+            ) for fm in item_own_models for om in all_order_models)
         )
         if same_barcode or ((same_model or shared_reference) and not different_gtins):
             conflicts = product_conflicts(item, order_item, same_barcode)
@@ -875,6 +900,8 @@ def summary_report(invoice, source):
     warnings = invoice_warnings(invoice)
     if warning := recipient_warning(invoice):
         return [title] + warnings + [('action', warning)]
+    if warning := internal_transfer_warning(invoice):
+        return [title] + warnings + [('action', warning)]
     results, actions, notes, _, provisional = evaluate_with_differences(invoice, source)
     assigned_lines = {item['line'] for item, _, _, _ in results if item.get('matched_order')}
     related, shown_lines, all_located = related_order_blocks(invoice, source, assigned_lines)
@@ -1011,6 +1038,8 @@ def reader_request(pid, invoice):
 def live_source(invoice, cancel=None, on_progress=None):
     if warning := recipient_warning(invoice):
         raise ValueError(warning)
+    if warning := internal_transfer_warning(invoice):
+        raise ValueError(warning)
     import subprocess
     import sys
     import tempfile
@@ -1024,10 +1053,12 @@ def live_source(invoice, cancel=None, on_progress=None):
     with tempfile.TemporaryDirectory() as directory:
         result = Path(directory) / 'resultado.json'
         result.touch()
+        payload = Path(directory) / 'entrada.json'
+        payload.write_text(json.dumps(request['invoice'], ensure_ascii=False), encoding='utf-8')
         if cancel is not None and cancel.is_set():
             raise ValueError('Consulta cancelada.')
         reader = [sys.executable, '-I', '-B', '-X', 'utf8', str(ROOT / 'consultar_intersig.py'),
-                  str(pid), json.dumps(request["invoice"], ensure_ascii=True), str(result)]
+                  str(pid), str(payload), str(result)]
         errors = Path(directory) / 'leitor.log'
         with errors.open('wb') as stderr, subprocess.Popen(reader, stdout=subprocess.DEVNULL, stderr=stderr,
                               creationflags=subprocess.CREATE_NO_WINDOW) as worker:
@@ -1093,7 +1124,7 @@ class App:
 
     def resume(self):
         if self.loaded is not None and self.cancel is None:
-            if warning := recipient_warning(self.loaded):
+            if warning := (recipient_warning(self.loaded) or internal_transfer_warning(self.loaded)):
                 self.show([invoice_title(self.loaded), ('action', warning)])
                 self.resume_button.state(['disabled'])
                 return

@@ -1,15 +1,23 @@
 """Verificação local do Conferência de Compras usando pedidos sintéticos."""
 import argparse
+import atexit
 from decimal import Decimal
 from io import StringIO
 import json
+import os
 from pathlib import Path
-from tempfile import TemporaryDirectory
+import shutil
+from tempfile import TemporaryDirectory, mkdtemp
 from itertools import product
 import unittest
 import zlib
 from unittest.mock import patch
 from zipfile import BadZipFile, ZipFile
+
+if not os.environ.get('CONFERENCIA_PASTA_DIAGNOSTICO'):
+    _DIAGNOSTICO_TEMP = mkdtemp(prefix='conferencia-diag-')
+    os.environ['CONFERENCIA_PASTA_DIAGNOSTICO'] = _DIAGNOSTICO_TEMP
+    atexit.register(lambda p=_DIAGNOSTICO_TEMP: shutil.rmtree(p, ignore_errors=True))
 
 from PIL import Image, ImageDraw
 
@@ -124,7 +132,7 @@ class PrioridadeDePedidosTests(unittest.TestCase):
         product = dict(gtin=GTIN, code='1234', name='Componente ' + 'X' * 100)
         invoice = dict(items=[product])
         self.assertEqual(reader_request(123, invoice)['invoice']['products'], [product])
-        invoice['items'] *= 100
+        invoice['items'] *= 600
         self.assertNotIn('products', reader_request(123, invoice)['invoice'])
 
     def test_busca_nome_fantasia_quando_razao_social_nao_retorna_pedidos(self):
@@ -202,9 +210,10 @@ class FiltroEmpresaTests(unittest.TestCase):
 
         with (patch.object(reader, 'capture'), patch.object(reader, 'words'),
               patch.object(reader, 'lines', return_value=[['Pedidos', 'TODAS']]),
-              patch.object(reader, 'children') as children):
+              patch.object(reader, 'select_combo') as select_mock,
+              patch.object(reader, 'children', return_value=[])):
             reader.ensure_all_branches(1, 2)
-            children.assert_not_called()
+            select_mock.assert_not_called()
 
     def test_seleciona_todas_e_espera_grade_estavel(self):
         import consultar_intersig as reader
@@ -1570,8 +1579,14 @@ class AuditoriaQATests(unittest.TestCase):
             ctypes.cast(output, ctypes.POINTER(reader.w.DWORD)).contents.value = 1
             return 1
 
-        def fill_other_path(process, flags, buffer, size):
+        def fill_other_vendas_path(process, flags, buffer, size):
             other = r'D:\Outro\VENDAS.exe'
+            buffer.value = other
+            size._obj.value = len(other)
+            return 1
+
+        def fill_invalid_exe_path(process, flags, buffer, size):
+            other = r'C:\Windows\notepad.exe'
             buffer.value = other
             size._obj.value = len(other)
             return 1
@@ -1585,9 +1600,12 @@ class AuditoriaQATests(unittest.TestCase):
         valid_invoice = {'cnpj': '12345678000195', 'key': '1' * 44, 'supplier': 'FORNECEDOR'}
         with (patch.object(reader.c.windll.kernel32, 'ProcessIdToSessionId', side_effect=same_session),
               patch.object(reader.c.windll.kernel32, 'OpenProcess', return_value=99),
-              patch.object(reader.c.windll.kernel32, 'CloseHandle', return_value=1)):
-            with patch.object(reader.c.windll.kernel32, 'QueryFullProcessImageNameW', side_effect=fill_other_path):
-                with self.assertRaisesRegex(ValueError, r'D:\\Outro\\VENDAS\.exe.*C:\\Intersig\\VENDAS\.exe'):
+              patch.object(reader.c.windll.kernel32, 'CloseHandle', return_value=1),
+              patch.object(reader, 'tem_janela_intersig', return_value=False)):
+            with patch.object(reader.c.windll.kernel32, 'QueryFullProcessImageNameW', side_effect=fill_other_vendas_path):
+                self.assertEqual(reader.diagnosticar_vendas(123), '')
+            with patch.object(reader.c.windll.kernel32, 'QueryFullProcessImageNameW', side_effect=fill_invalid_exe_path):
+                with self.assertRaisesRegex(ValueError, r'notepad\.exe'):
                     reader.consulta({'pid': 123, 'invoice': valid_invoice})
             with patch.object(reader.c.windll.kernel32, 'QueryFullProcessImageNameW', side_effect=fill_expected_path):
                 with self.assertRaisesRegex(ValueError, 'dados da NF-e'):
@@ -1995,7 +2013,8 @@ class AuditoriaF7ERobustezTests(unittest.TestCase):
             test_logger = logging.getLogger('diagnostico_teste')
             try:
                 with patch.dict(os.environ, {'LOCALAPPDATA': directory, 'SESSIONNAME': 'RDP-Tcp#4',
-                                             'CONFERENCIA_DIAGNOSTICO_RECORTES': '1'}):
+                                             'CONFERENCIA_DIAGNOSTICO_RECORTES': '1',
+                                             'CONFERENCIA_PASTA_DIAGNOSTICO': ''}):
                     self.assertEqual(diagnostico.ambiente_execucao(), 'TS')
                     self.assertEqual(diagnostico.pasta_diagnostico(), Path(directory) / 'ConferenciaCompras')
                     msg = diagnostico.registrar_evento(
@@ -2274,6 +2293,198 @@ class AuditoriaF7ERobustezTests(unittest.TestCase):
         self.assertIn('Conferir modelo', rendered)
         self.assertIn('Quantidades conferem.', rendered)
         self.assertNotIn('Tudo certo.', rendered)
+
+
+class BlindagemV30Tests(unittest.TestCase):
+    def _eval(self, fiscal_item, order_row, *, recipient='04912543000306', branch='FILIAL SC', supplier='12345678000111'):
+        invoice = {
+            'key': '1' * 44,
+            'number': '99001',
+            'supplier': 'FORNECEDOR',
+            'cnpj': supplier,
+            'recipient': recipient,
+            'items': [dict(line='1', qty=Decimal(1), unit='UN', **fiscal_item)],
+        }
+        source = {
+            'invoice_key': invoice['key'],
+            'supplier_cnpj': supplier,
+            'complete': True,
+            'orders': [{
+                'id': '99001',
+                'branch': branch,
+                'supplier_cnpj': supplier,
+                'items': [dict(sku='010203', unit='UND', qty='1.00', **order_row)],
+            }],
+        }
+        return invoice, source, evaluate(invoice, source), '\n'.join(t for _, t in summary_report(invoice, source))
+
+    def test_falsos_positivos_bloqueados_sem_gtin(self):
+        from identidade_produto import model_tokens, product_conflicts
+
+        # Especificações nunca viram modelo.
+        for token in ('IR-30M', 'WIN11', 'WIN10-PRO', 'LGA1700', 'AM5', 'I3/I5/I7',
+                      '2.8-12MM', '100X200X50MM', '3200MT/S', '7200RPM', '1600DPI',
+                      '80PLUS', 'H.265+', 'RJ-45', 'QSFP28', 'AX3000', '110/220V'):
+            self.assertEqual(model_tokens(f'PRODUTO {token}'), set(), token)
+
+        bloqueados = [
+            (dict(code='DH-IPC-HFW2431SN', name='CAMERA DAHUA IR-30M DH-IPC-HFW2431SN', gtin='SEM GTIN'),
+             dict(gtin='', reference='DS-2CD1083G2-LIU', name='CAMERA HIKVISION IR-30M - DS-2CD1083G2-LIU')),
+            (dict(code='X1504ZA', name='NOTEBOOK ASUS WIN11 I5-1235U X1504ZA', gtin='SEM GTIN'),
+             dict(gtin='', reference='82VYS00100', name='NOTEBOOK LENOVO WIN11 I5-1235U - 82VYS00100')),
+            (dict(code='BX8071514100F', name='PROCESSADOR INTEL LGA1700 I3-14100F BX8071514100F', gtin='SEM GTIN'),
+             dict(gtin='', reference='BX8071514900KF', name='PROCESSADOR INTEL LGA1700 I9-14900KF - BX8071514900KF')),
+            (dict(code='GPR-66Y', name='TONER CANON GPR-66 YELLOW', gtin=GTIN),
+             dict(gtin=GTIN, reference='GPR-66', name='TONER CANON GPR-66 CYAN')),
+            (dict(code='CAM1', name='CAMERA BULLET 2.8MM', gtin=GTIN),
+             dict(gtin=GTIN, reference='CAM1', name='CAMERA BULLET 4MM')),
+            (dict(code='SSD1', name='SSD NVME 500GB M.2 2230', gtin=GTIN),
+             dict(gtin=GTIN, reference='SSD1', name='SSD NVME 500GB M.2 2280')),
+        ]
+        for fiscal_item, order_row in bloqueados:
+            with self.subTest(fiscal=fiscal_item['name'], ordered=order_row['name']):
+                _, _, (rows, _, _, _), rendered = self._eval(fiscal_item, order_row)
+                self.assertNotIn('Tudo certo.', rendered)
+                self.assertFalse(rows[0][2].startswith('Vinculado'))
+                self.assertTrue(product_conflicts(
+                    {'code': fiscal_item['code'], 'name': fiscal_item['name'], 'unit': 'UN'},
+                    {'sku': '010203', 'name': order_row['name'], 'unit': 'UND', 'reference': order_row['reference']},
+                    same_barcode=(fiscal_item['gtin'] == order_row['gtin'] != 'SEM GTIN'),
+                ))
+
+    def test_falsos_conflitos_corrigidos(self):
+        casos = [
+            (dict(code='M24', name='MONITOR 24 75 HZ', gtin=GTIN),
+             dict(gtin=GTIN, reference='M24', name='MONITOR LED 24 POL')),
+            (dict(code='F1', name='FONTE 110/220V 19V', gtin=GTIN),
+             dict(gtin=GTIN, reference='F1', name='FONTE 100-240V 19V')),
+            (dict(code='S1', name='SSD 1TB NVME', gtin=GTIN),
+             dict(gtin=GTIN, reference='S1', name='SSD 1024GB NVME')),
+            (dict(code='T1', name='CARTUCHO DE TONER PRETO TN1060', gtin=GTIN),
+             dict(gtin=GTIN, reference='TN1060', name='TONER BLACK TN1060')),
+        ]
+        for fiscal_item, order_row in casos:
+            with self.subTest(fiscal=fiscal_item['name']):
+                _, _, (rows, _, _, _), rendered = self._eval(fiscal_item, order_row)
+                self.assertTrue(rows[0][2].startswith('Vinculado'), rendered)
+                self.assertIn('Tudo certo.', rendered)
+
+    def test_falsos_negativos_corrigidos_sem_gtin(self):
+        casos = [
+            (dict(code='EPS302', name='CONECTOR EPS 302', gtin='SEM GTIN'),
+             dict(gtin='', reference='EPS-302', name='CONECTOR EPS-302')),
+            (dict(code='A620AMHVS', name='PLACA MAE ASROCK A620AMHVS', gtin='SEM GTIN'),
+             dict(gtin='', reference='A620AM-HVS', name='PLACA MAE ASROCK A620AM-HVS')),
+            (dict(code='SM420C', name='SUPORTE PARA MONITOR VINIK SM420C', gtin='SEM GTIN'),
+             dict(gtin='', reference='SM420C', name='SUPORTE DE MESA ARTICULADO SM420C')),
+            (dict(code='939-001656', name='WEBCAM LOGITECH BRIO 4K 939-001656', gtin='SEM GTIN'),
+             dict(gtin='', reference='939-001656', name='WEBCAM LOGITECH 939-001656')),
+        ]
+        for fiscal_item, order_row in casos:
+            with self.subTest(fiscal=fiscal_item['name']):
+                _, _, (rows, _, _, _), rendered = self._eval(fiscal_item, order_row)
+                self.assertEqual(rows[0][2], 'Vinculado ao pedido 99001', rendered)
+                self.assertIn('Tudo certo.', rendered)
+                self.assertNotIn('Conferir modelo', rendered)
+
+    def test_cache_query_invoice_nao_reabre_f3_nem_f7(self):
+        import consultar_intersig as reader
+
+        invoice = {
+            'key': '1' * 44,
+            'supplier': 'ALFA COMERCIO',
+            'fantasy': 'BETA',
+            'cnpj': '12345678000111',
+            'recipient': '04912543000217',  # CORPORATIVO
+            'items': [dict(line='1', code='X1', name='CAMERA DS-2CD2121G0-IS', gtin='SEM GTIN', qty=Decimal(1), unit='UN')],
+            'products': [{'gtin': 'SEM GTIN', 'code': 'X1', 'name': 'CAMERA DS-2CD2121G0-IS', 'unit': 'UN'}],
+        }
+        bounds = type('Rect', (), {'left': 0, 'right': 200})()
+        f3_calls = []
+        f7_calls = []
+        last_search = {'term': ''}
+
+        def fake_search_list(form, grid, edit, search):
+            last_search['term'] = search
+            return [(0, '100', 'CORPORATIVO', None), (1, '200', 'CORPORATIVO', None)]
+
+        def fake_f3(grid, index, number):
+            f3_calls.append(number)
+            return '99999999000199' if number == '100' else '12345678000111'
+
+        def fake_f7(grid, index, number):
+            f7_calls.append(number)
+            return [{'sku': '000001', 'gtin': '', 'reference': 'OUTRO', 'name': 'OUTRO PRODUTO ABC123'}]
+
+        with (patch.object(reader, 'ready_menu', return_value=1),
+              patch.object(reader, 'forms', return_value=[2]),
+              patch.object(reader, 'choose_radio'),
+              patch.object(reader, 'ensure_all_branches'),
+              patch.object(reader, 'children', side_effect=[[3], [4]]),
+              patch.object(reader, 'rect', return_value=bounds),
+              patch.object(reader.u, 'IsWindowEnabled', return_value=True),
+              patch.object(reader, 'control_text', side_effect=lambda h: last_search['term']),
+              patch.object(reader, 'search_order_list', side_effect=fake_search_list),
+              patch.object(reader, 'supplier_in_matricial', side_effect=fake_f3),
+              patch.object(reader, 'view_order_items', side_effect=fake_f7)):
+            source = query_invoice(invoice)
+        self.assertEqual(f3_calls, ['100', '200'])
+        self.assertEqual(f7_calls, ['200'])
+        self.assertEqual([o['id'] for o in source['orders']], ['200'])
+
+    def test_deteccao_automatica_executavel_e_remote_app(self):
+        import leitor_autorizado as auth_reader
+
+        with self.assertRaisesRegex(ValueError, 'RemoteApp'):
+            selecionar_vendas([('RAIL_WINDOW', 'INTERSIG - Vendas (Remoto)')], lambda: [])
+
+        def same_session(pid, out):
+            out._obj.value = 2
+            return 1
+
+        def fill_ts_path(process, flags, buffer, size):
+            path = r'D:\Sistemas\Intersig\VENDAS_TS.exe'
+            buffer.value = path
+            size._obj.value = len(path)
+            return 1
+
+        with (patch.object(auth_reader.c.windll.kernel32, 'ProcessIdToSessionId', side_effect=same_session),
+              patch.object(auth_reader.c.windll.kernel32, 'OpenProcess', return_value=99),
+              patch.object(auth_reader.c.windll.kernel32, 'CloseHandle', return_value=1),
+              patch.object(auth_reader.c.windll.kernel32, 'QueryFullProcessImageNameW', side_effect=fill_ts_path),
+              patch.object(auth_reader, 'tem_janela_intersig', return_value=True)):
+            self.assertEqual(auth_reader.diagnosticar_vendas(456), '')
+
+    def test_corporativo_transferencia_interna_limite_e_filial_sem_barra(self):
+        from canal_leitor import limite_solicitacao
+        from consultar_intersig import parse_order_branch
+
+        self.assertEqual(limite_solicitacao, 65536)
+        self.assertEqual(parse_order_branch('02 MATRIZ'), 'MATRIZ')
+        self.assertEqual(parse_order_branch('07 I FILIAL SC'), 'FILIAL SC')
+        self.assertEqual(parse_order_branch('03 / CORPORATIVO'), 'CORPORATIVO')
+
+        # Fluxo CORPORATIVO normal funciona.
+        _, _, (rows, _, _, _), rendered = self._eval(
+            dict(code='X1', name='PRODUTO TESTE', gtin=GTIN),
+            dict(gtin=GTIN, reference='X1', name='PRODUTO TESTE'),
+            recipient='04912543000217',
+            branch='CORPORATIVO',
+        )
+        self.assertEqual(rows[0][2], 'Vinculado ao pedido 99001')
+        self.assertIn('NF-e 99001 · CORPORATIVO', rendered)
+
+        # Transferência interna entre filiais da Syma é bloqueada imediatamente.
+        invoice, source, _, transfer_rendered = self._eval(
+            dict(code='X1', name='PRODUTO TESTE', gtin=GTIN),
+            dict(gtin=GTIN, reference='X1', name='PRODUTO TESTE'),
+            supplier='04912543000136',
+            recipient='04912543000306',
+        )
+        self.assertIn('transferência interna da Syma (MATRIZ → FILIAL SC)', transfer_rendered)
+        from conferencia import live_source
+        with self.assertRaisesRegex(ValueError, 'transferência interna da Syma'):
+            live_source(invoice)
 
 
 PILOT_XML = None

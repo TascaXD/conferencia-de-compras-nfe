@@ -26,11 +26,18 @@ CODIGO = (
 ATALHO = r'''@echo off
 setlocal DisableDelayedExpansion
 pushd "%~dp0" >nul 2>&1 || goto indisponivel
+set "ORIGEM=%CD%"
 set "VERSAO="
 for /f "delims=" %%V in ('findstr /r /x "[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]" atual.txt 2^>nul') do set "VERSAO=%%V"
 if not defined VERSAO goto semversao
-if not exist "versoes\%VERSAO%\Abrir Conferencia.cmd" goto semversao
-call "versoes\%VERSAO%\Abrir Conferencia.cmd" %*
+if not exist "versoes\%VERSAO%\python\python.exe" goto semversao
+set "CONFERENCIA_ORIGEM_ATUALIZACAO=%ORIGEM%"
+set "PYTHON_ATUALIZADOR=%LOCALAPPDATA%\ConferenciaCompras\versoes\%VERSAO%\python\python.exe"
+if exist "%PYTHON_ATUALIZADOR%" (
+    "%PYTHON_ATUALIZADOR%" -B -X utf8 "%~dp0atualizar_conferencia.py"
+) else (
+    "versoes\%VERSAO%\python\python.exe" -B -X utf8 "%~dp0atualizar_conferencia.py"
+)
 set "RESULTADO=%ERRORLEVEL%"
 popd
 exit /b %RESULTADO%

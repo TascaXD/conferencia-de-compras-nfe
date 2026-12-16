@@ -817,8 +817,31 @@ def branch_option(label):
     return re.sub(r'^\d+\s+', '', clean(label))
 
 
+def is_radio_checked(form, label):
+    for handle in children(form, 'TRadioButton'):
+        if info(handle)[1].replace('&', '') == label:
+            return u.SendMessageW(handle, 0x00F0, 0, 0) == 1
+    return False
+
+
+def is_all_branches_selected(form):
+    for handle in children(form, 'TComboBox'):
+        if not u.IsWindowEnabled(handle):
+            continue
+        options = combo_options(handle)
+        labels = [branch_option(value) for value in options]
+        if labels.count('TODAS') == 1 and set(labels) & set(DESTINATION_BRANCHES.values()):
+            index = u.SendMessageW(handle, 0x0147, 0, 0)
+            return 0 <= index < len(options) and branch_option(options[index]) == 'TODAS'
+    return False
+
+
+def pedidos_todas_win32(form):
+    return is_radio_checked(form, 'Pedidos') and is_all_branches_selected(form)
+
+
 def ensure_all_branches(form, grid):
-    if pedidos_todas(lines(words(capture(form)))):
+    if pedidos_todas_win32(form) or pedidos_todas(lines(words(capture(form)))):
         return
     candidates = []
     for handle in children(form, 'TComboBox'):
@@ -838,7 +861,7 @@ def ensure_all_branches(form, grid):
         options = combo_options(handle)
         index = u.SendMessageW(handle, 0x0147, 0, 0)
         selected = 0 <= index < len(options) and options[index] == target
-        if not selected or not pedidos_todas(lines(words(capture(form)))):
+        if not selected or not (pedidos_todas_win32(form) or pedidos_todas(lines(words(capture(form))))):
             previous = None
             continue
         grid_state = capture(grid).tobytes()
@@ -848,8 +871,8 @@ def ensure_all_branches(form, grid):
     raise ConsultaIncompleta(ALL_BRANCHES_ERROR)
 
 
-def total_da_lista(snapshot):
-    if not pedidos_todas(snapshot):
+def total_da_lista(snapshot, confirmed_win32=False):
+    if not confirmed_win32 and not pedidos_todas(snapshot):
         return None
     for row in snapshot:
         footer = ' '.join(row)
@@ -903,7 +926,8 @@ def branch_priority(branch, destination):
 
 def priority_orders_cover_invoice(products, orders, destination):
     from identidade_produto import (
-        declared_product_models, is_strict_homoglyph_match, own_model_tokens, product_conflicts,
+        declared_product_models, linkable_model_tokens, models_equivalent,
+        own_model_tokens, product_conflicts,
     )
     from importar_pedidos import confirmed_description_reference, gtin
 
@@ -925,14 +949,15 @@ def priority_orders_cover_invoice(products, orders, destination):
             row = rows[barcodes.index(barcode)]
             same_barcode = True
         else:
-            item_models = own_model_tokens(product['name'])
+            item_models = linkable_model_tokens(product['name'])
             if item_models:
                 def _candidate_matches(candidate):
-                    if gtin(candidate.get('gtin')):
-                        return False
-                    candidate_models = own_model_tokens(candidate.get('name', '')) | declared_product_models(candidate)
+                    candidate_models = linkable_model_tokens(
+                        candidate.get('name', ''),
+                        own_model_tokens(candidate.get('name', '')) | declared_product_models(candidate),
+                    )
                     return all(
-                        fm in candidate_models or any(is_strict_homoglyph_match(fm, cm) for cm in candidate_models)
+                        any(models_equivalent(fm, cm) for cm in candidate_models)
                         for fm in item_models
                     )
 
@@ -969,13 +994,25 @@ def search_covers_invoice(invoice, found_orders):
     )
 
 
+def parse_order_branch(branch_text):
+    text = clean(branch_text)
+    if '/' in text:
+        return text.split('/', 1)[1].strip()
+    match = re.match(r'^\d+\s+(?:[I1|]\s+)?(MATRIZ|CORPORATIVO|FILIAL\s*SC|TODAS)\b', text)
+    if match:
+        branch = match[1].replace('FILIALSC', 'FILIAL SC')
+        return 'FILIAL SC' if branch.startswith('FILIAL') else branch
+    return None
+
+
 def read_order_list(form, grid):
     """Exige a mesma lista em duas leituras antes de abrir qualquer pedido."""
     previous = None
     for _ in range(4):
         time.sleep(.65)
+        confirmed_win32 = pedidos_todas_win32(form)
         snapshot = lines(words(capture(form)))
-        count = total_da_lista(snapshot)
+        count = total_da_lista(snapshot, confirmed_win32=confirmed_win32)
         if count is None:
             previous = None
             continue
@@ -990,11 +1027,15 @@ def read_order_list(form, grid):
             total_column = order_total_column(headers)
             fields = [0, 1] + ([total_column] if total_column is not None else [])
             for index, (branch, number, *amount) in enumerate(read_cells(img, borders, count, 21, 21, fields)):
-                if not number.isascii() or not number.isdecimal() or '/' not in branch:
+                parsed_branch = parse_order_branch(branch)
+                if parsed_branch is None:
+                    retry_branch = isolated_cell(img, borders, index, 0, 21, 21, scale=3)
+                    parsed_branch = parse_order_branch(retry_branch)
+                if not number.isascii() or not number.isdecimal() or parsed_branch is None:
                     raise ConsultaIncompleta('Alguma linha da lista de pedidos ficou ilegível.')
                 # A razão social da grade pode estar truncada ou mal reconhecida.
                 # O F3 confirma o CNPJ no relatório de cada pedido.
-                entries.append((index, number, branch.split('/', 1)[1].strip(),
+                entries.append((index, number, parsed_branch,
                                 order_total(amount[0]) if amount else None))
             if len({entry[1].lstrip('0') for entry in entries}) != count:
                 raise ConsultaIncompleta('A lista contém códigos de pedido repetidos ou ilegíveis.')
@@ -1164,6 +1205,7 @@ def query_invoice(invoice):
     grid = one(children(form, 'TDBGrid'), 'A grade de pedidos não foi identificada.')
     ensure_all_branches(form, grid)
     found_orders = {}
+    order_cache = {}
     search_error = ''
     tried = []
     for mode, search in plan:
@@ -1171,7 +1213,7 @@ def query_invoice(invoice):
         try:
             choose_radio(form, mode)
             entries = search_order_list(form, grid, edit, search)
-            captured = read_invoice_orders(invoice, entries, main, edit, grid, search)
+            captured = read_invoice_orders(invoice, entries, main, edit, grid, search, cache=order_cache)
         except ConsultaIncompleta as error:
             if not found_orders:
                 raise
@@ -1215,7 +1257,7 @@ def search_order_list(form, grid, edit, search):
     return entries
 
 
-def read_invoice_orders(invoice, entries, main, edit, grid, search):
+def read_invoice_orders(invoice, entries, main, edit, grid, search, cache=None):
     from importar_pedidos import supplier_relationship
 
     captured = []
@@ -1231,15 +1273,28 @@ def read_invoice_orders(invoice, entries, main, edit, grid, search):
                     if order.get('items_error'):
                         order['priority_unreadable'] = True
                 break
+        cache_key = number.lstrip('0')
+        cached = cache.get(cache_key) if cache is not None else None
+        if cached is not None:
+            if cached['status'] == 'unrelated':
+                continue
+            if cached['status'] == 'ok':
+                captured.append(cached['order'])
+                continue
         identity = supplier_in_matricial(grid, index, number)
         relationship = supplier_relationship(invoice['cnpj'], identity)
         if relationship == 'unrelated':
+            if cache is not None:
+                cache[cache_key] = {'status': 'unrelated'}
             continue
         order = dict(id=number, branch=branch, supplier_cnpj=identity, items=[])
         try:
             order['items'] = view_order_items(grid, index, number)
         except ConsultaIncompleta as error:
             order['items_error'] = str(error)
+        else:
+            if cache is not None:
+                cache[cache_key] = {'status': 'ok', 'order': order}
         captured.append(order)
     return captured
 
@@ -1272,7 +1327,8 @@ def order_source(invoice, captured, search_error, search_filters=''):
 
 if __name__=='__main__':
     PROCESS=int(sys.argv[1])
-    try:result={'source':query_invoice(json.loads(sys.argv[2]))}
+    raw_invoice = Path(sys.argv[2]).read_text(encoding='utf-8') if Path(sys.argv[2]).is_file() else sys.argv[2]
+    try:result={'source':query_invoice(json.loads(raw_invoice))}
     except PermissaoLeitor:result={'admin_required':True}
     except Exception as error:result={'error':str(error) or type(error).__name__}
     Path(sys.argv[3]).write_text(json.dumps(result, ensure_ascii=False, default=str),encoding='utf-8')

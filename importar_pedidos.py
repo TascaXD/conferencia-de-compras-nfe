@@ -48,12 +48,15 @@ def confirmed_description_reference(item):
 
 def voltage_ranges(description):
     ranges = []
+    upper = description.upper()
     number = r'\d{1,3}(?:[.,]\d+)?'
     pattern = rf'(?<![\w.,])((?:{number}\s*[/–-]\s*)*{number})\s*(?:VOLTS?|V(?:AC|DC)?)\b'
-    for values in re.findall(pattern, description.upper()):
+    for values in re.findall(pattern, upper):
         for value in values.split('/'):
             numbers = [Decimal(n.replace(',', '.')) for n in re.findall(number, value)]
             ranges.append((min(numbers), max(numbers)))
+    if re.search(r'\bBIV(?:OLT)?\b', upper):
+        ranges.append((Decimal(100), Decimal(240)))
     return ranges
 
 

@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 import re
 
-VERSAO_APP = '29'
+VERSAO_APP = '30'
 MAX_LOG_BYTES = 512 * 1024
 BACKUP_COUNT = 3
 MAX_RECORTES = 20
@@ -30,6 +30,9 @@ def sessao_atual():
 
 
 def pasta_diagnostico():
+    custom = os.environ.get('CONFERENCIA_PASTA_DIAGNOSTICO', '').strip()
+    if custom:
+        return Path(custom)
     base = Path(os.environ.get('LOCALAPPDATA') or Path.home() / 'AppData' / 'Local')
     return base / 'ConferenciaCompras'
 
