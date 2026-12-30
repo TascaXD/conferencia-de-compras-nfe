@@ -25,7 +25,7 @@ import tempfile
 import time
 from decimal import Decimal
 from xml.etree import ElementTree as ET
-from PIL import Image
+from PIL import Image, ImageOps
 
 if __name__ == '__main__':
     sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -686,6 +686,243 @@ def check_catalog(main, invoice, orders):
         checked.append(detail.get('nItem'))
     return list(products.values()),checked,notes
 
+def _extract_catalog_model_tokens(texts):
+    tokens = []
+    seen = set()
+    for text in texts:
+        upper = str(text or '').upper()
+        for pattern in (r'[A-Z0-9]+(?:[._/-]+[A-Z0-9]+)*', r'[A-Z0-9]{6,}'):
+            for tok in re.findall(pattern, upper):
+                tok = tok.strip('._/-')
+                if len(tok) >= 6 and re.search(r'[A-Z]', tok) and re.search(r'[0-9]', tok) and tok not in seen:
+                    seen.add(tok)
+                    tokens.append(tok)
+    return tokens
+
+
+def _apply_catalog_text_to_row(row, catalog_texts):
+    cleaned = [str(t or '').strip() for t in catalog_texts if str(t or '').strip()]
+    if not cleaned:
+        return False
+    changed = False
+    old_name = str(row.get('name') or '').strip()
+    best_name = old_name
+    for text in cleaned:
+        first_line = next((ln.strip() for ln in text.splitlines() if ln.strip()), '')
+        if len(first_line) > len(best_name) and re.search(r'[A-Za-z]', first_line):
+            best_name = first_line
+    if best_name != old_name:
+        row['name'] = best_name
+        changed = True
+    old_ref = str(row.get('reference') or '').strip().upper()
+    tokens = _extract_catalog_model_tokens(cleaned)
+    if old_ref:
+        exact_prefix = sorted({tok for tok in tokens if len(tok) > len(old_ref) and tok.startswith(old_ref)})
+        candidates = exact_prefix
+        if not candidates and len(old_ref) >= 8:
+            candidates = sorted({tok for tok in tokens if len(tok) > len(old_ref) and tok.startswith(old_ref[:-1])})
+        if len(candidates) == 1:
+            row['reference'] = candidates[0]
+            changed = True
+    elif len(tokens) == 1:
+        row['reference'] = tokens[0]
+        changed = True
+    return changed
+
+
+def _catalog_text_matches_row(row, texts):
+    joined = clean(' '.join(texts))
+    if not joined:
+        return False
+    compact = joined.replace(' ', '')
+    old_ref = clean(row.get('reference') or '').replace(' ', '')
+    if len(old_ref) >= 8:
+        return old_ref[:-1] in compact
+    if len(old_ref) >= 5:
+        return old_ref in compact
+    name_words = [w for w in clean(row.get('name') or '').split() if len(w) >= 4]
+    if not name_words:
+        return False
+    joined_words = set(joined.split())
+    matched = sum(1 for w in name_words[:5] if w in joined_words or any(jw.startswith(w) for jw in joined_words))
+    return matched >= min(2, len(name_words))
+
+
+def _invoice_product_tokens(product):
+    name = str(product.get('name') or '').upper()
+    tokens = set(re.findall(r'(?=[A-Z0-9]*[A-Z])(?=[A-Z0-9]*[0-9])[A-Z0-9-]{5,}', name))
+    code = str(product.get('code') or '').strip().upper()
+    if len(code) >= 5 and re.search(r'[A-Z]', code) and re.search(r'[0-9]', code):
+        tokens.add(code)
+    return tokens
+
+
+def _unmatched_order_rows(invoice, orders):
+    from importar_pedidos import cnpj, gtin
+
+    products = invoice.get('products') or invoice.get('items') or []
+    if not products or not orders:
+        return []
+    inv_cnpj = cnpj(invoice.get('cnpj'))
+    exact_orders = [o for o in orders if o.get('supplier_cnpj') == inv_cnpj and o.get('items')]
+    if not exact_orders:
+        return []
+    all_rows = [row for o in exact_orders for row in o['items'] if row.get('sku')]
+    if not all_rows:
+        return []
+    row_gtins = {gtin(r.get('gtin')) for r in all_rows if gtin(r.get('gtin'))}
+    row_refs = {str(r.get('reference') or '').strip().upper() for r in all_rows if str(r.get('reference') or '').strip()}
+    inv_gtins = set()
+    inv_tokens = set()
+    unmatched_products = []
+    for product in products:
+        p_gtin = gtin(product.get('gtin'))
+        p_tokens = _invoice_product_tokens(product)
+        if p_gtin:
+            inv_gtins.add(p_gtin)
+        inv_tokens.update(p_tokens)
+        if (p_gtin and p_gtin in row_gtins) or (p_tokens & row_refs):
+            continue
+        unmatched_products.append(product)
+    if not unmatched_products:
+        return []
+    pending = []
+    for row in all_rows:
+        r_gtin = gtin(row.get('gtin'))
+        r_ref = str(row.get('reference') or '').strip().upper()
+        if (r_gtin and r_gtin in inv_gtins) or (r_ref and r_ref in inv_tokens):
+            continue
+        pending.append(row)
+    return pending
+
+
+def enrich_unmatched_items_from_catalog(main, invoice, orders):
+    from diagnostico import registrar_evento
+
+    rows = _unmatched_order_rows(invoice, orders)
+    if not rows:
+        return
+    opened_by_us = False
+    form = None
+    try:
+        existing = forms('TForm_Produtos')
+        if existing:
+            form = existing[0]
+        else:
+            menu = u.GetMenu(main)
+            cad = None
+            for i in range(u.GetMenuItemCount(menu)):
+                b = c.create_unicode_buffer(120)
+                u.GetMenuStringW(menu, i, b, 120, 1024)
+                if b.value.replace('&', '') == 'Cadastro':
+                    cad = u.GetSubMenu(menu, i)
+            if not cad:
+                raise ConsultaIncompleta('Menu Cadastro indisponível.')
+            for i in range(u.GetMenuItemCount(cad)):
+                sub = u.GetSubMenu(cad, i)
+                if not sub:
+                    continue
+                labels = []
+                for j in range(u.GetMenuItemCount(sub)):
+                    b = c.create_unicode_buffer(120)
+                    u.GetMenuStringW(sub, j, b, 120, 1024)
+                    labels.append(b.value.replace('&', ''))
+                if {'Cadastro...', 'Marcas...', 'Subgrupos...'}.issubset(labels):
+                    u.PostMessageW(main, 273, menu_id(sub, ['Cadastro...']), 0)
+                    break
+            form = wait_form('TForm_Produtos', seconds=18)
+            opened_by_us = True
+        u.SendMessageW(u.GetParent(form), 0x222, form, 0)
+        time.sleep(.3)
+        combos = children(form, 'TComboBox')
+        field = next(h for h in combos if 'NÚMERO GTIN' in combo_options(h))
+        mode = next(h for h in combos if 'CONTENDO...' in combo_options(h))
+        for h in combos:
+            if '(TODOS)' in combo_options(h):
+                select_combo(h, '(TODOS)')
+        for h in children(form, 'TCheckBox'):
+            if 'inativos' in info(h)[1].lower() and not u.SendMessageW(h, 240, 0, 0):
+                u.SendMessageW(h, 245, 0, 0)
+        edit = max(children(form, 'TEdit'), key=lambda h: rect(h).right - rect(h).left)
+        grid = min(children(form, 'TDBGrid'), key=lambda h: rect(h).top)
+        select_combo(field, 'CÓDIGO')
+        select_combo(mode, 'IGUAL A...')
+        by_sku = {}
+        for row in rows:
+            by_sku.setdefault(str(row['sku']).strip(), []).append(row)
+        for sku, sku_rows in by_sku.items():
+            previous_texts = [
+                control_text(h).strip()
+                for klass in ('TDBMemo', 'TDBEdit')
+                for h in children(form, klass)
+                if control_text(h).strip()
+            ]
+            u.SendMessageW(edit, 12, 0, sku)
+            u.PostMessageW(edit, 256, 13, 0)
+            u.PostMessageW(edit, 258, 13, 0)
+            u.PostMessageW(edit, 257, 13, 0)
+            confirmed = False
+            catalog_texts = []
+            sku_int = int(sku)
+            sku_prefix = str(sku_int)
+            for attempt in range(5):
+                time.sleep(.5 if attempt == 0 else .25)
+                catalog_texts = [
+                    control_text(h).strip()
+                    for klass in ('TDBMemo', 'TDBEdit')
+                    for h in children(form, klass)
+                    if control_text(h).strip()
+                ]
+                if ((catalog_texts != previous_texts or (attempt >= 1 and control_text(edit).strip() == sku))
+                        and _catalog_text_matches_row(sku_rows[0], catalog_texts)):
+                    confirmed = True
+                    break
+                grid_img = capture(grid)
+                crop = grid_img.crop((0, 0, min(220, grid_img.width), min(60, grid_img.height)))
+                scaled = crop.resize((crop.width * 2, crop.height * 2), Image.Resampling.LANCZOS)
+                for candidate_img in (scaled, ImageOps.invert(scaled.convert('L'))):
+                    shown = lines(words(candidate_img))
+                    for line in shown:
+                        for token in line:
+                            norm = token.strip('|>.,;:()[]').translate(str.maketrans('OoIil', '00111'))
+                            if norm.isdigit() and int(norm) == sku_int:
+                                confirmed = True
+                                break
+                        if confirmed:
+                            break
+                    if confirmed:
+                        break
+                if not confirmed:
+                    for handle in children(form, 'TDBMemo'):
+                        memo_txt = control_text(handle).strip()
+                        if re.match(rf'^0*{re.escape(sku_prefix)}\s*[-–]', memo_txt):
+                            confirmed = True
+                            break
+                if confirmed:
+                    break
+            if not confirmed:
+                registrar_evento('catalogo_sku', 'WARNING', sku=sku, motivo='sku_nao_confirmado',
+                                 textos=' | '.join(catalog_texts)[:180])
+                continue
+            for row in sku_rows:
+                old_ref = row.get('reference', '')
+                _apply_catalog_text_to_row(row, catalog_texts)
+                if row.get('reference', '') == old_ref:
+                    registrar_evento('catalogo_sku', 'INFO', sku=sku, ref=old_ref,
+                                     textos=' | '.join(catalog_texts)[:180])
+    except Exception as error:
+        registrar_evento('catalogo_sku', 'WARNING', motivo=str(error) or type(error).__name__)
+    finally:
+        if opened_by_us and form:
+            post(form, 0x0010)
+            for _ in range(25):
+                if form not in forms('TForm_Produtos'):
+                    break
+                time.sleep(.08)
+        for ped in forms('TForm_ORCA_PED_COMPRA')[:1]:
+            u.SendMessageW(u.GetParent(ped), 0x222, ped, 0)
+
+
 def visible_roots():
     return {h for h in enum(0) if pid(h) == PROCESS and u.IsWindowVisible(h)}
 
@@ -815,6 +1052,23 @@ def pedidos_todas(snapshot):
 
 def branch_option(label):
     return re.sub(r'^\d+\s+', '', clean(label))
+
+
+def branch_codes_from_form(form):
+    codes = {}
+    for handle in children(form, 'TComboBox'):
+        if not u.IsWindowEnabled(handle):
+            continue
+        options = combo_options(handle)
+        labels = [branch_option(value) for value in options]
+        if labels.count('TODAS') == 1 and set(labels) & set(DESTINATION_BRANCHES.values()):
+            for raw, label in zip(options, labels):
+                if label in KNOWN_BRANCHES and label != 'TODAS':
+                    match = re.match(r'^\s*(\d+)\b', raw)
+                    if match:
+                        codes[match[1].lstrip('0') or '0'] = label
+            break
+    return codes
 
 
 def is_radio_checked(form, label):
@@ -994,14 +1248,56 @@ def search_covers_invoice(invoice, found_orders):
     )
 
 
-def parse_order_branch(branch_text):
+def _normalize_branch_code(raw_code):
+    digits = raw_code.translate(str.maketrans('OoIil|', '001111'))
+    match = re.search(r'\d+', digits)
+    return (match[0].lstrip('0') or '0') if match else ''
+
+
+def _branch_text_matches(after, expected):
+    if not after or not expected:
+        return False
+    if expected == 'FILIAL SC':
+        return bool(re.match(r'^F[I1](?:L|U)', after))
+    if expected == 'CORPORATIVO':
+        return after.startswith('CORP')
+    if expected == 'MATRIZ':
+        return after.startswith('MATR')
+    return after == expected
+
+
+def parse_order_branch(branch_text, code_map=None):
+    if '/' in branch_text:
+        before, after_raw = branch_text.split('/', 1)
+        after = clean(after_raw)
+        if after:
+            after = after.replace('FILIALSC', 'FILIAL SC')
+            if after.startswith('FILIAL SC') or re.fullmatch(r'F[I1](?:LI|U|L1)AL\s*SC', after):
+                return 'FILIAL SC'
+            if after.startswith('CORPO'):
+                return 'CORPORATIVO'
+            if after in KNOWN_BRANCHES:
+                return after
+            if code_map:
+                expected = code_map.get(_normalize_branch_code(before))
+                if expected and _branch_text_matches(after, expected):
+                    return expected
+            return after
     text = clean(branch_text)
-    if '/' in text:
-        return text.split('/', 1)[1].strip()
-    match = re.match(r'^\d+\s+(?:[I1|]\s+)?(MATRIZ|CORPORATIVO|FILIAL\s*SC|TODAS)\b', text)
+    match = re.match(r'^[0-9OIL]+\s+(?:[I1|]\s+)?(MATRIZ|CORPO[A-Z]*|F[I1](?:LI|U|L1)AL\s*SC|FILIAL\s*SC|TODAS)\b', text)
     if match:
         branch = match[1].replace('FILIALSC', 'FILIAL SC')
-        return 'FILIAL SC' if branch.startswith('FILIAL') else branch
+        if branch.startswith('F'):
+            return 'FILIAL SC'
+        if branch.startswith('CORPO'):
+            return 'CORPORATIVO'
+        return branch
+    if code_map:
+        code_match = re.match(r'^([0-9OIL]+)\s+(?:[I1|]\s+)?(.+)$', text)
+        if code_match:
+            expected = code_map.get(_normalize_branch_code(code_match[1]))
+            if expected and _branch_text_matches(code_match[2], expected):
+                return expected
     return None
 
 
@@ -1026,12 +1322,28 @@ def read_order_list(form, grid):
             headers, = read_cells(img, borders, 1, 21, 0, columns)
             total_column = order_total_column(headers)
             fields = [0, 1] + ([total_column] if total_column is not None else [])
+            code_map = branch_codes_from_form(form)
             for index, (branch, number, *amount) in enumerate(read_cells(img, borders, count, 21, 21, fields)):
-                parsed_branch = parse_order_branch(branch)
-                if parsed_branch is None:
-                    retry_branch = isolated_cell(img, borders, index, 0, 21, 21, scale=3)
-                    parsed_branch = parse_order_branch(retry_branch)
+                y = 21 + index * 21
+                retry_branch = ''
+                parsed_branch = parse_order_branch(branch, code_map=code_map)
+                if parsed_branch not in KNOWN_BRANCHES:
+                    branch_bounds = (borders[0] + 1, y + 1, borders[1], y + 21)
+                    for reader_fn in (isolated_cell, read_cell_grayscale):
+                        retry_branch = reader_fn(img, branch_bounds, scale=3)
+                        candidate = parse_order_branch(retry_branch, code_map=code_map)
+                        if candidate in KNOWN_BRANCHES:
+                            parsed_branch = candidate
+                            break
+                        if parsed_branch is None and candidate is not None:
+                            parsed_branch = candidate
+                if not number.isascii() or not number.isdecimal():
+                    number_bounds = (borders[1] + 1, y + 1, borders[2], y + 21)
+                    number = recover_numeric_cell(img, number_bounds, number.replace(' ', ''), r'[0-9]+')
                 if not number.isascii() or not number.isdecimal() or parsed_branch is None:
+                    from diagnostico import registrar_evento
+                    registrar_evento('lista_pedidos', 'WARNING', linha=index + 1,
+                                     filial=branch, filial_retry=retry_branch, pedido=number, motivo='linha_ilegivel')
                     raise ConsultaIncompleta('Alguma linha da lista de pedidos ficou ilegível.')
                 # A razão social da grade pode estar truncada ou mal reconhecida.
                 # O F3 confirma o CNPJ no relatório de cada pedido.
@@ -1101,10 +1413,33 @@ def supplier_in_matricial(grid, index, number):
     try:
         identity = supplier_cnpj_from_report(content)
         if not identity:
+            for handle in enum(report):
+                win_text = control_text(handle)
+                if 'ORDEM DE COMPRA' in win_text.upper():
+                    identity = supplier_cnpj_from_report(win_text)
+                    if identity:
+                        break
+        upscaled_content = ''
+        if not identity:
             time.sleep(.30)
             report, content = wait_matricial(before, number)
             identity = supplier_cnpj_from_report(content)
         if not identity:
+            img = capture(report)
+            upscaled = img.resize((img.width * 2, img.height * 2), Image.Resampling.LANCZOS)
+            upscaled_content = '\n'.join(' '.join(row) for row in lines(words(upscaled)))
+            identity = supplier_cnpj_from_report(upscaled_content)
+        if not identity:
+            from diagnostico import registrar_evento
+            full = upscaled_content or content
+            match_block = re.search(r'(?:Cliente|Fornecedor)[ \t]*:', full, re.I)
+            supplier_tail = full[match_block.start():] if match_block else full
+            match_doc = re.search(r'\b(?:CPF|CNPJ)\b', supplier_tail, re.I)
+            target_tail = supplier_tail[match_doc.start():] if match_doc else supplier_tail
+            bloco = ' | '.join(line.strip() for line in target_tail.splitlines() if line.strip())[:180]
+            linhas = ' | '.join(line.strip() for line in full.splitlines()[5:14] if line.strip())[:180]
+            registrar_evento('f3_cnpj', 'WARNING', pedido=number, bloco=bloco, linhas=linhas,
+                             motivo='cnpj_nao_confirmado')
             raise ConsultaIncompleta(f'O F3 abriu o pedido {number}, mas o campo CPF/CNPJ do '
                                      'fornecedor no relatório não pôde ser confirmado.')
         return identity
@@ -1199,6 +1534,8 @@ def query_invoice(invoice):
         post(main, 0x0111, cmd)
         wait_form('TForm_ORCA_PED_COMPRA')
     form = one(forms('TForm_ORCA_PED_COMPRA'), 'Deixe apenas uma tela de pedidos aberta no Intersig.')
+    u.SendMessageW(u.GetParent(form), 0x222, form, 0)
+    time.sleep(.2)
     choose_radio(form, 'Pedidos')
     edits = children(form, 'TEdit')
     widths = [(rect(h).right - rect(h).left, h) for h in edits if u.IsWindowEnabled(h)]
@@ -1241,6 +1578,7 @@ def query_invoice(invoice):
         'período e status padrão da tela'
     )
     if found_orders:
+        enrich_unmatched_items_from_catalog(main, invoice, list(found_orders.values()))
         return order_source(invoice, found_orders.values(), search_error, search_filters=filters_used)
     raise ConsultaIncompleta(
         f'Nenhum pedido apareceu com os filtros usados ({filters_used}). '

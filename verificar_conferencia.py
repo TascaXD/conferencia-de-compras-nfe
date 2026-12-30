@@ -203,6 +203,175 @@ class PrioridadeDePedidosTests(unittest.TestCase):
             self.assertEqual(read_order_list(1, 2), [(0, '01234', 'FILIAL SC', None)])
             self.assertEqual(cells.call_args.args[-1], [0, 1, 4])
 
+    def test_lista_reler_filial_isolada_quando_grade_falha(self):
+        image = Image.new('RGB', (110, 44), 'white')
+        for x in (10, 30, 50, 70, 90, 105):
+            image.putpixel((x, 2), (192, 192, 192))
+        header = [['Empresa', 'Pedido', 'Data', 'Fornecedor', 'Total Geral']]
+        retry_words = [
+            {'text': '07', 'x': 10, 'y': 10, 'h': 10},
+            {'text': 'FILIAL', 'x': 30, 'y': 10, 'h': 10},
+            {'text': 'SC', 'x': 80, 'y': 10, 'h': 10},
+        ]
+        with (patch('consultar_intersig.capture', return_value=image),
+              patch('consultar_intersig.words', return_value=retry_words),
+              patch('consultar_intersig.total_da_lista', return_value=1),
+              patch('consultar_intersig.time.sleep'),
+              patch('consultar_intersig.read_cells', side_effect=[
+                  header, [['??', '01234', '5.583,90']],
+                  header, [['??', '01234', '5.583,90']],
+              ])):
+            self.assertEqual(read_order_list(1, 2), [(0, '01234', 'FILIAL SC', Decimal('5583.90'))])
+
+        with (patch('consultar_intersig.capture', return_value=image),
+              patch('consultar_intersig.words', return_value=[]),
+              patch('consultar_intersig.total_da_lista', return_value=1),
+              patch('consultar_intersig.time.sleep'),
+              patch('consultar_intersig.read_cells', side_effect=[
+                  header, [['??', '01234', '5.583,90']],
+              ])):
+            with self.assertRaisesRegex(ConsultaIncompleta, 'Alguma linha da lista de pedidos ficou ilegível.'):
+                read_order_list(1, 2)
+
+    def test_lista_recupera_filial_grayscale_e_numero_por_retry(self):
+        from consultar_intersig import parse_order_branch
+
+        self.assertEqual(parse_order_branch('01 / SYMA DISTRIBUICAO'), 'SYMA DISTRIBUICAO')
+        self.assertEqual(parse_order_branch('O7 FILIAL SC'), 'FILIAL SC')
+        self.assertEqual(parse_order_branch('07 / FIUAL SC'), 'FILIAL SC')
+        self.assertEqual(parse_order_branch('07 FIUAL SC'), 'FILIAL SC')
+        self.assertEqual(parse_order_branch('03 / CORPOFU', code_map={'3': 'CORPORATIVO'}), 'CORPORATIVO')
+        self.assertEqual(parse_order_branch('03 / CORPOFU'), 'CORPORATIVO')
+        self.assertEqual(parse_order_branch('07 / FILIAL', code_map={'7': 'FILIAL SC'}), 'FILIAL SC')
+        self.assertEqual(parse_order_branch('01 / SYMA DISTRIBUICAO', code_map={'1': 'MATRIZ'}), 'SYMA DISTRIBUICAO')
+        self.assertIsNone(parse_order_branch('/'))
+
+        image = Image.new('RGB', (110, 44), 'white')
+        for x in (10, 30, 50, 70, 90, 105):
+            image.putpixel((x, 2), (192, 192, 192))
+        header = [['Empresa', 'Pedido', 'Data', 'Fornecedor', 'Total Geral']]
+        with (patch('consultar_intersig.capture', return_value=image),
+              patch('consultar_intersig.words', return_value=[]),
+              patch('consultar_intersig.total_da_lista', return_value=1),
+              patch('consultar_intersig.time.sleep'),
+              patch('consultar_intersig.isolated_cell', return_value='??'),
+              patch('consultar_intersig.read_cell_grayscale', return_value='07 FILIAL SC'),
+              patch('consultar_intersig.recover_numeric_cell', return_value='01234'),
+              patch('consultar_intersig.read_cells', side_effect=[
+                  header, [['??', '0123O', '5.583,90']],
+                  header, [['??', '0123O', '5.583,90']],
+              ])):
+            self.assertEqual(read_order_list(1, 2), [(0, '01234', 'FILIAL SC', Decimal('5583.90'))])
+
+    def test_lista_reler_filial_desconhecida_como_fiual_sc(self):
+        image = Image.new('RGB', (110, 44), 'white')
+        for x in (10, 30, 50, 70, 90, 105):
+            image.putpixel((x, 2), (192, 192, 192))
+        header = [['Empresa', 'Pedido', 'Data', 'Fornecedor', 'Total Geral']]
+        with (patch('consultar_intersig.capture', return_value=image),
+              patch('consultar_intersig.words', return_value=[]),
+              patch('consultar_intersig.total_da_lista', return_value=1),
+              patch('consultar_intersig.branch_codes_from_form', return_value={}),
+              patch('consultar_intersig.time.sleep'),
+              patch('consultar_intersig.isolated_cell', return_value='07 / FILIAL SC') as isolated,
+              patch('consultar_intersig.read_cell_grayscale') as grayscale,
+              patch('consultar_intersig.read_cells', side_effect=[
+                  header, [['07 / FILIAL', '97357', '5.583,90']],
+                  header, [['07 / FILIAL', '97357', '5.583,90']],
+              ])):
+            self.assertEqual(read_order_list(1, 2), [(0, '97357', 'FILIAL SC', Decimal('5583.90'))])
+            self.assertEqual(isolated.call_count, 2)
+            grayscale.assert_not_called()
+
+    def test_lista_preserva_filial_fora_das_conhecidas_apos_retry(self):
+        image = Image.new('RGB', (110, 44), 'white')
+        for x in (10, 30, 50, 70, 90, 105):
+            image.putpixel((x, 2), (192, 192, 192))
+        header = [['Empresa', 'Pedido', 'Data', 'Fornecedor', 'Total Geral']]
+        with (patch('consultar_intersig.capture', return_value=image),
+              patch('consultar_intersig.words', return_value=[]),
+              patch('consultar_intersig.total_da_lista', return_value=1),
+              patch('consultar_intersig.time.sleep'),
+              patch('consultar_intersig.isolated_cell', return_value='01 / SYMA DISTRIBUICAO') as isolated,
+              patch('consultar_intersig.read_cell_grayscale', return_value='01 / SYMA DISTRIBUICAO') as grayscale,
+              patch('consultar_intersig.read_cells', side_effect=[
+                  header, [['01 / SYMA DISTRIBUICAO', '01234', '5.583,90']],
+                  header, [['01 / SYMA DISTRIBUICAO', '01234', '5.583,90']],
+              ])):
+            self.assertEqual(read_order_list(1, 2), [(0, '01234', 'SYMA DISTRIBUICAO', Decimal('5583.90'))])
+            self.assertEqual(isolated.call_count, 2)
+            self.assertEqual(grayscale.call_count, 2)
+
+    def test_enriquecer_referencia_e_descricao_pelo_catalogo(self):
+        from consultar_intersig import _apply_catalog_text_to_row, _unmatched_order_rows
+
+        row1 = {'sku': '055378', 'gtin': '', 'reference': 'R9861600D01',
+                'name': 'BOTÃO DE CONFERÊNCIA USBC CLICKSHARE DA BARCO PARA CLICKSHAF'}
+        changed1 = _apply_catalog_text_to_row(
+            row1,
+            ['BOTÃO DE CONFERÊNCIA USBC CLICKSHARE DA BARCO PARA CLICKSHARE - R9861600D01C'],
+        )
+        self.assertTrue(changed1)
+        self.assertEqual(row1['reference'], 'R9861600D01C')
+        self.assertIn('CLICKSHARE - R9861600D01C', row1['name'])
+
+        # Caso real com hífen colado sem espaço no TDBMemo do Intersig.
+        row1_hifen = {'sku': '055378', 'gtin': '', 'reference': 'R9861600D01',
+                      'name': 'BOTÃO DE CONFERÊNCIA USBC CLICKSHARE DA BARCO PARA CLICKSHAF'}
+        _apply_catalog_text_to_row(
+            row1_hifen,
+            ['BOTÃO DE CONFERÊNCIA USB-C CLICKSHARE DA BARCO PARA CLICKSHARE-R9861600D01C '],
+        )
+        self.assertEqual(row1_hifen['reference'], 'R9861600D01C')
+
+        row2 = {'sku': '046576', 'gtin': '', 'reference': 'R9861611NAE',
+                'name': 'BARCO CLICKSHARE CONFERENCE 2 BOTOES C-10'}
+        changed2 = _apply_catalog_text_to_row(
+            row2,
+            ['BARCO CLICKSHARE CONFERENCE 2 BOTOES C-10 - R9861611NAB2'],
+        )
+        self.assertTrue(changed2)
+        self.assertEqual(row2['reference'], 'R9861611NAB2')
+
+        # Controle negativo: se o catálogo não tem sufixo extra, mantém a referência lida.
+        row3 = {'sku': '055378', 'gtin': '', 'reference': 'R9861600D01', 'name': 'BOTÃO'}
+        _apply_catalog_text_to_row(row3, ['BOTÃO CLICKSHARE - R9861600D01'])
+        self.assertEqual(row3['reference'], 'R9861600D01')
+
+        # _unmatched_order_rows: retorna linhas quando referência veio truncada e vazio quando casa.
+        invoice = {
+            'cnpj': '01501310000152',
+            'products': [
+                {'code': '43690', 'gtin': 'SEM GTIN', 'name': 'R9861600D01C BOTAO CLICKSHARE'},
+                {'code': '48370', 'gtin': 'SEM GTIN', 'name': 'R9861611NAB2 CLICKSHARE C-10'},
+            ],
+        }
+        orders_truncated = [{'id': '97389', 'supplier_cnpj': '01501310000152', 'items': [
+            {'sku': '055378', 'gtin': '', 'reference': 'R9861600D01', 'name': 'BOTAO'},
+            {'sku': '046576', 'gtin': '', 'reference': 'R9861611NAE', 'name': 'C-10'},
+        ]}]
+        self.assertEqual(len(_unmatched_order_rows(invoice, orders_truncated)), 2)
+
+        orders_matched = [{'id': '97389', 'supplier_cnpj': '01501310000152', 'items': [
+            {'sku': '055378', 'gtin': '', 'reference': 'R9861600D01C', 'name': 'BOTAO'},
+            {'sku': '046576', 'gtin': '', 'reference': 'R9861611NAB2', 'name': 'C-10'},
+        ]}]
+        self.assertEqual(_unmatched_order_rows(invoice, orders_matched), [])
+
+        from consultar_intersig import _catalog_text_matches_row
+        self.assertTrue(_catalog_text_matches_row(
+            {'reference': 'R9861600D01', 'name': 'BOTÃO CLICKSHARE BARCO'},
+            ['BOTÃO DE CONFERÊNCIA USB-C CLICKSHARE DA BARCO PARA CLICKSHARE-R9861600D01C'],
+        ))
+        self.assertFalse(_catalog_text_matches_row(
+            {'reference': 'R9861600D01', 'name': 'BOTÃO CLICKSHARE BARCO'},
+            ['BARCO CLICKSHARE CONFERENCE 2 BOTOES C-10 - R9861611NAB2'],
+        ))
+        self.assertTrue(_catalog_text_matches_row(
+            {'reference': 'R9861611NAE', 'name': 'BARCO CLICKSHARE CONFERENCE 2 BOTOES C-10'},
+            ['BARCO CLICKSHARE CONFERENCE 2 BOTOES C-10 - R9861611NAB2'],
+        ))
+
 
 class FiltroEmpresaTests(unittest.TestCase):
     def test_todas_ja_selecionado_preserva_controles(self):
@@ -1464,6 +1633,50 @@ class RelatorioCompraTests(unittest.TestCase):
         report = ('CNPJ: 11.111.111/1111-11\nCliente: 01234 / Fornecedor fictício\n'
                   'CPF: 12.345.678/0001-9\nVendedor: COMPRAS')
         self.assertEqual(supplier_cnpj_from_report(report), '')
+
+    def test_cnpj_do_fornecedor_na_mesma_linha_e_com_virgula_ocr(self):
+        report = (
+            'CNPJ: 11.111.111/1111-11\n'
+            'Fornecedor: 01234 / FORNECEDOR FICTICIO\n'
+            'Cidade: CURITIBA CPF/CNPJ: 01,501.310/0001-52\n'
+            'Vendedor: COMPRAS'
+        )
+        self.assertEqual(supplier_cnpj_from_report(report), '01501310000152')
+
+    def test_cnpj_do_fornecedor_homoglifo_valida_digito_verificador(self):
+        valid = (
+            'Fornecedor: 01234 / FORNECEDOR FICTICIO\n'
+            'CPF/CNPJ: O1.501.310/000I-52\n'
+            'Vendedor: COMPRAS'
+        )
+        invalid = (
+            'Fornecedor: 01234 / FORNECEDOR FICTICIO\n'
+            'CPF/CNPJ: O1.501.310/000I-99\n'
+            'Vendedor: COMPRAS'
+        )
+        self.assertEqual(supplier_cnpj_from_report(valid), '01501310000152')
+        self.assertEqual(supplier_cnpj_from_report(invalid), '')
+
+    def test_cnpj_do_fornecedor_com_pontuacao_bullet_e_quebra_de_linha(self):
+        same_line = (
+            'Cliente : 11086 / SIGMAONE DISTR.\n'
+            'CPF•. 01.501.310/0001-52\n'
+            'Telefones: (41) 0000-0000'
+        )
+        next_line = (
+            'Cliente : 11086 / SIGMAONE DISTR.\n'
+            'CPF•.\n'
+            '01.501.310/0001-52\n'
+            'Telefones: (41) 0000-0000'
+        )
+        self.assertEqual(supplier_cnpj_from_report(same_line), '01501310000152')
+        self.assertEqual(supplier_cnpj_from_report(next_line), '01501310000152')
+        ocr_sol = (
+            'Cliente : 11086 / SIGMAONE DISTR.\n'
+            'CPF•. 01. sol .310/0001-52 9011728623\n'
+            'Telefones: (41) 3218-6655'
+        )
+        self.assertEqual(supplier_cnpj_from_report(ocr_sol), '01501310000152')
 
 
 class AuditoriaQATests(unittest.TestCase):

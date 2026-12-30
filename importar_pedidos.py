@@ -86,24 +86,54 @@ def read_order(path):
     return parse_order_text(content, path.name)
 
 
+def _cnpj_valido(digits):
+    if len(digits) != 14 or not digits.isdigit() or len(set(digits)) == 1:
+        return False
+    for size, weights in ((12, (5, 4, 3, 2, 9, 8, 7, 6, 5, 4, 3, 2)),
+                          (13, (6, 5, 4, 3, 2, 9, 8, 7, 6, 5, 4, 3, 2))):
+        remainder = sum(int(d) * w for d, w in zip(digits[:size], weights)) % 11
+        expected = '0' if remainder < 2 else str(11 - remainder)
+        if digits[size] != expected:
+            return False
+    return True
+
+
+def _parse_cnpj_candidate(raw):
+    raw = raw.replace(',', '.')
+    exact = cnpj(raw)
+    if exact:
+        return exact
+    normalized = cnpj(raw.translate(str.maketrans('OoIlSs', '001155')))
+    return normalized if _cnpj_valido(normalized) else ''
+
+
 def supplier_cnpj_from_report(content):
     """Lê o CNPJ no bloco do fornecedor da ordem, com espaços produzidos pelo OCR."""
-    supplier_start = re.search(r'^[ \t]*(?:Cliente|Fornecedor)[ \t]*:', content, re.M | re.I)
+    supplier_start = re.search(r'(?:^|[ \t])(?:Cliente|Fornecedor)[ \t]*:', content, re.M | re.I)
     if supplier_start is None:
         return ''
     supplier = content[supplier_start.end():]
-    after_supplier = re.search(r'^[ \t]*(?:Telefones?|Vendedor|Produto)\b', supplier, re.M | re.I)
+    after_supplier = re.search(r'(?:^|[ \t])(?:Telefones?|Vendedor|Produto)\b', supplier, re.M | re.I)
     if after_supplier:
         supplier = supplier[:after_supplier.start()]
-    labels = re.findall(r'^[ \t]*(?:CPF(?:[ \t]*/[ \t]*CNPJ)?|CNPJ)[ \t]*:[ \t]*([^\r\n]*)',
+    formatted = (
+        r'[0-9OoIlSs]{2}[ \t]*[.,][ \t]*[0-9OoIlSs]{3}[ \t]*[.,][ \t]*[0-9OoIlSs]{3}'
+        r'[ \t]*/[ \t]*[0-9OoIlSs]{4}[ \t]*-[ \t]*[0-9OoIlSs]{2}'
+    )
+    labels = re.findall(r'(?:^|[ \t])(?:CPF(?:[ \t]*/[ \t]*CNPJ)?|CNPJ)[ \t]*[:.;•·]*[ \t]*([^\r\n]*)',
                         supplier, re.M | re.I)
-    if len(labels) != 1:
-        return ''
-    value = re.match(
-        r'([0-9]{2}[ \t]*\.[ \t]*[0-9]{3}[ \t]*\.[ \t]*[0-9]{3}'
-        r'[ \t]*/[ \t]*[0-9]{4}[ \t]*-[ \t]*[0-9]{2}|[0-9]{14})(?![0-9./-])',
-        labels[0])
-    return cnpj(value[1]) if value else ''
+    if len(labels) == 1:
+        value = re.match(rf'({formatted}|[0-9]{{14}})(?![0-9./-])', labels[0])
+        if value:
+            return _parse_cnpj_candidate(value[1])
+    if labels or re.search(r'\b(?:CPF|CNPJ)\b', supplier, re.I):
+        candidates = list(dict.fromkeys(
+            parsed for raw in re.findall(rf'(?<![0-9./-])({formatted})(?![0-9./-])', supplier)
+            if (parsed := _parse_cnpj_candidate(raw))
+        ))
+        if len(candidates) == 1:
+            return candidates[0]
+    return ''
 
 
 def parse_order_text(content, origin):
