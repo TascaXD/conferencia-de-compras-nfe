@@ -3159,6 +3159,113 @@ class BlindagemV32Tests(unittest.TestCase):
         short_rows, _, _, _ = evaluate(short_invoice, {**source, 'orders': [short_order]})
         self.assertFalse(short_rows[0][2].startswith('Vinculado'))
 
+    def test_v47_helpers_fallback_comprado_produtos_f7(self):
+        from consultar_intersig import (
+            _comprado_fallback_terms,
+            _find_comprado_button_point,
+            _parse_comprado_supplier_name,
+            _product_lookup_queries_from_invoice,
+        )
+
+        self.assertEqual(
+            _parse_comprado_supplier_name('11086/SIGMAONE DISTR. DE PRODUTOS DE TELEINFORMA'),
+            'SIGMAONE DISTR. DE PRODUTOS DE TELEINFORMA',
+        )
+        self.assertEqual(
+            _comprado_fallback_terms(
+                ['11086/SIGMAONE DISTR. DE PRODUTOS DE TELEINFORMA'],
+                {('Razão Social', 'SIGMAONE')},
+            ),
+            [
+                ('Fantasia', 'SIGMAONE'),
+                ('Razão Social', 'TELEINFORMA'),
+                ('Fantasia', 'TELEINFORMA'),
+            ],
+        )
+        # Coordenadas reais capturadas de TForm_DistribProd (SKU 55378).
+        panel_rect = (287, 140, 980, 439)
+        edit_rects = [
+            (330, 177, 470, 202), (531, 177, 671, 202), (729, 177, 869, 202),
+            (330, 234, 445, 259), (531, 234, 646, 259), (729, 234, 869, 259),
+            (330, 291, 445, 316), (531, 291, 646, 316), (729, 291, 869, 316),
+        ]
+        self.assertEqual(_find_comprado_button_point(panel_rect, edit_rects), (371, 106))
+
+        self.assertEqual(
+            _product_lookup_queries_from_invoice({
+                'products': [
+                    {'code': 'A1', 'gtin': 'SEM GTIN', 'name': 'SEM BARRA'},
+                    {'code': 'ST-MS1-32G', 'gtin': '7898798380021', 'name': 'CARTAO 32GB'},
+                ],
+            }),
+            [('NÚMERO GTIN', '7898798380021')],
+        )
+        self.assertEqual(
+            _product_lookup_queries_from_invoice({
+                'products': [
+                    {'code': 'R9861600D01C', 'gtin': 'SEM GTIN', 'name': 'BOTAO CLICKSHARE'},
+                ],
+            }),
+            [('REFERÊNCIA', 'R9861600D01C')],
+        )
+
+    def test_v47_query_invoice_aciona_fallback_f7_produtos_quando_busca_vazia(self):
+        from unittest import mock
+        import consultar_intersig as ci
+
+        invoice = {
+            'key': '9' * 44,
+            'number': '2578953',
+            'supplier': 'BLACK & DECKER DO BRASIL LTDA.',
+            'fantasy': 'BLACK & DECKER',
+            'cnpj': '53296273003298',
+            'recipient': '04912543000306',
+            'products': [{'code': 'BDV2100-BR', 'gtin': '7898735585717', 'name': 'VAPORIZADOR'}],
+        }
+        order = {
+            'id': '97455',
+            'branch': 'FILIAL SC',
+            'supplier_cnpj': '53296273003298',
+            'items': [{'sku': '057616', 'gtin': '7898735585717', 'reference': 'BDV2100', 'name': 'VAPORIZADOR', 'unit': 'UND', 'qty': '1.00'}],
+        }
+
+        def fake_read(inv, entries, main, edit, grid, search, cache=None):
+            return [order] if search == 'STANLEY' else []
+
+        with mock.patch.object(ci, 'ready_menu', return_value=1), \
+             mock.patch.object(ci, 'forms', return_value=[2]), \
+             mock.patch.object(ci, 'one', side_effect=lambda items, msg: items[0]), \
+             mock.patch.object(ci.u, 'SendMessageW', return_value=0), \
+             mock.patch.object(ci, 'choose_radio'), \
+             mock.patch.object(ci, 'children', return_value=[3]), \
+             mock.patch.object(ci.u, 'IsWindowEnabled', return_value=True), \
+             mock.patch.object(ci, 'rect', return_value=type('R', (), {'left': 0, 'right': 100})()), \
+             mock.patch.object(ci, 'ensure_all_branches'), \
+             mock.patch.object(ci, 'search_order_list', return_value=[]), \
+             mock.patch.object(ci, 'read_invoice_orders', side_effect=fake_read), \
+             mock.patch.object(ci, 'enrich_unmatched_items_from_catalog'), \
+             mock.patch.object(ci, 'discover_suppliers_via_product_f7', return_value=['9999/STANLEY BLACK']) as mock_f7:
+            result = ci.query_invoice(invoice)
+            self.assertEqual(mock_f7.call_count, 1)
+            self.assertEqual([o['id'] for o in result['orders']], ['97455'])
+            self.assertIn('via F7 produtos', result['search_filters'])
+
+        # Controle negativo: quando F7 também não retorna fornecedor, mantém ConsultaIncompleta.
+        with mock.patch.object(ci, 'ready_menu', return_value=1), \
+             mock.patch.object(ci, 'forms', return_value=[2]), \
+             mock.patch.object(ci, 'one', side_effect=lambda items, msg: items[0]), \
+             mock.patch.object(ci.u, 'SendMessageW', return_value=0), \
+             mock.patch.object(ci, 'choose_radio'), \
+             mock.patch.object(ci, 'children', return_value=[3]), \
+             mock.patch.object(ci.u, 'IsWindowEnabled', return_value=True), \
+             mock.patch.object(ci, 'rect', return_value=type('R', (), {'left': 0, 'right': 100})()), \
+             mock.patch.object(ci, 'ensure_all_branches'), \
+             mock.patch.object(ci, 'search_order_list', return_value=[]), \
+             mock.patch.object(ci, 'read_invoice_orders', return_value=[]), \
+             mock.patch.object(ci, 'discover_suppliers_via_product_f7', return_value=[]):
+            with self.assertRaises(ci.ConsultaIncompleta):
+                ci.query_invoice(invoice)
+
 
 PILOT_XML = None
 

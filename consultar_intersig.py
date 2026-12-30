@@ -1629,6 +1629,253 @@ def search_plan(invoice):
     return list(dict.fromkeys(plan))
 
 
+def _parse_comprado_supplier_name(raw):
+    text = re.sub(r'^\s*\d+\s*[/|]\s*', '', str(raw or '')).strip()
+    return text
+
+
+def _comprado_fallback_terms(supplier_names, already_tried):
+    ignored = GENERIC_SUPPLIER_WORDS | {'DISTR', 'DIST'}
+    tried = set(already_tried or ())
+    extra = []
+    seen = set()
+    for raw_name in supplier_names:
+        name = _parse_comprado_supplier_name(raw_name)
+        terms = [w for w in search_terms(name) if w not in ignored]
+        for term in terms[:2]:
+            for mode in ('Razão Social', 'Fantasia'):
+                pair = (mode, term)
+                if pair not in tried and pair not in seen:
+                    seen.add(pair)
+                    extra.append(pair)
+    return extra
+
+
+def _find_comprado_button_point(panel_rect, edit_rects):
+    if not panel_rect or not edit_rects:
+        return None
+    rows = []
+    for er in sorted(edit_rects, key=lambda r: (r[1], r[0])):
+        if not rows or abs(er[1] - rows[-1][0][1]) > 8:
+            rows.append([er])
+        else:
+            rows[-1].append(er)
+    if len(rows) < 2:
+        return None
+    second_row = sorted(rows[1], key=lambda r: r[0])
+    if len(second_row) < 2:
+        return None
+    comprado = second_row[1]
+    x = (comprado[2] + 12) - panel_rect[0]
+    y = ((comprado[1] + comprado[3]) // 2) - panel_rect[1]
+    return (x, y)
+
+
+def _product_lookup_queries_from_invoice(invoice, limit=3):
+    from importar_pedidos import gtin
+
+    items = invoice.get('products') or invoice.get('items') or []
+    queries = []
+    seen = set()
+    for item in items:
+        raw_gtin = str(item.get('gtin') or '').strip()
+        if gtin(raw_gtin):
+            pair = ('NÚMERO GTIN', raw_gtin)
+            if pair not in seen:
+                seen.add(pair)
+                queries.append(pair)
+        if len(queries) >= limit:
+            return queries
+    if queries:
+        return queries
+    for item in items:
+        code = str(item.get('code') or '').strip().upper()
+        if len(code) >= 5 and re.search(r'[A-Z]', code) and re.search(r'[0-9]', code):
+            pair = ('REFERÊNCIA', code)
+            if pair not in seen:
+                seen.add(pair)
+                queries.append(pair)
+        if len(queries) >= limit:
+            break
+    return queries
+
+
+def _read_comprado_suppliers(dialog):
+    grid = one(children(dialog, 'TDBGrid'), 'Grade de pedidos em aberto não encontrada.')
+    img = capture(grid)
+    borders = [x for x in range(1, img.width - 1) if img.getpixel((x, 2)) == (192, 192, 192)]
+    if len(borders) < 6:
+        return []
+    columns = list(range(len(borders) - 1))
+    headers, = read_cells(img, borders, 1, 21, 0, columns)
+    supplier_col = next((i for i, h in enumerate(headers) if 'FORNECEDOR' in clean(h)), None)
+    if supplier_col is None and len(headers) >= 7 and clean(headers[1]) == 'PEDIDO':
+        supplier_col = 4
+    if supplier_col is None:
+        return []
+    max_rows = min(15, max(0, (img.height - 21) // 21))
+    if max_rows <= 0:
+        return []
+    suppliers = []
+    seen = set()
+    for (cell_text,) in read_cells(img, borders, max_rows, 21, 21, [supplier_col]):
+        name = _parse_comprado_supplier_name(cell_text)
+        if not name or not re.search(r'[A-Za-z]{2,}', name):
+            continue
+        key_name = clean(name)
+        if key_name and key_name not in seen:
+            seen.add(key_name)
+            suppliers.append(name)
+    return suppliers
+
+
+def discover_suppliers_via_product_f7(main, invoice):
+    from diagnostico import registrar_evento
+
+    queries = _product_lookup_queries_from_invoice(invoice, limit=3)
+    if not queries:
+        return []
+    opened_by_us = False
+    form = None
+    discovered = []
+    try:
+        existing = forms('TForm_Produtos')
+        if existing:
+            form = existing[0]
+        else:
+            menu = u.GetMenu(main)
+            cad = None
+            for i in range(u.GetMenuItemCount(menu)):
+                b = c.create_unicode_buffer(120)
+                u.GetMenuStringW(menu, i, b, 120, 1024)
+                if b.value.replace('&', '') == 'Cadastro':
+                    cad = u.GetSubMenu(menu, i)
+            if not cad:
+                raise ConsultaIncompleta('Menu Cadastro indisponível.')
+            for i in range(u.GetMenuItemCount(cad)):
+                sub = u.GetSubMenu(cad, i)
+                if not sub:
+                    continue
+                labels = []
+                for j in range(u.GetMenuItemCount(sub)):
+                    b = c.create_unicode_buffer(120)
+                    u.GetMenuStringW(sub, j, b, 120, 1024)
+                    labels.append(b.value.replace('&', ''))
+                if {'Cadastro...', 'Marcas...', 'Subgrupos...'}.issubset(labels):
+                    u.PostMessageW(main, 273, menu_id(sub, ['Cadastro...']), 0)
+                    break
+            form = wait_form('TForm_Produtos', seconds=18)
+            opened_by_us = True
+        u.SendMessageW(u.GetParent(form), 0x222, form, 0)
+        time.sleep(.3)
+        combos = children(form, 'TComboBox')
+        field = next(h for h in combos if 'NÚMERO GTIN' in combo_options(h))
+        mode = next(h for h in combos if 'CONTENDO...' in combo_options(h))
+        for h in combos:
+            if '(TODOS)' in combo_options(h):
+                select_combo(h, '(TODOS)')
+        for h in children(form, 'TCheckBox'):
+            if 'inativos' in info(h)[1].lower() and not u.SendMessageW(h, 240, 0, 0):
+                u.SendMessageW(h, 245, 0, 0)
+        edit = max(children(form, 'TEdit'), key=lambda h: rect(h).right - rect(h).left)
+        grid = min(children(form, 'TDBGrid'), key=lambda h: rect(h).top)
+        for field_name, term in queries:
+            if not select_combo(field, field_name):
+                continue
+            select_combo(mode, 'IGUAL A...')
+            u.SendMessageW(edit, 12, 0, term)
+            u.PostMessageW(edit, 256, 13, 0)
+            u.PostMessageW(edit, 258, 13, 0)
+            u.PostMessageW(edit, 257, 13, 0)
+            time.sleep(.6)
+            memo_texts = [
+                control_text(h).strip()
+                for klass in ('TDBMemo', 'TDBEdit')
+                for h in children(form, klass)
+                if control_text(h).strip()
+            ]
+            status_text = ' '.join(control_text(h) for h in children(form, 'TStatusBar'))
+            if 'TOTAL DE REGISTROS: 0' in status_text.upper() or not memo_texts:
+                continue
+            before_f7 = visible_roots()
+            pos_row = (31 << 16) | 40
+            post(grid, 0x0201, 1, pos_row)
+            post(grid, 0x0202, 0, pos_row)
+            post(grid, 0x0100, 118)
+            post(grid, 0x0101, 118)
+            distrib = None
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                found_d = [h for h in visible_roots() - before_f7 if info(h)[0] == 'TForm_DistribProd']
+                if found_d:
+                    distrib = found_d[0]
+                    break
+                time.sleep(.15)
+            if not distrib:
+                continue
+            try:
+                panels = children(distrib, 'TPanel')
+                best_panel = None
+                best_edits = []
+                for pnl in panels:
+                    edits = [
+                        (er.left, er.top, er.right, er.bottom)
+                        for eh in children(pnl, 'TJvValidateEdit')
+                        for er in [rect(eh)]
+                    ]
+                    if len(edits) > len(best_edits):
+                        best_panel = pnl
+                        best_edits = edits
+                if not best_panel:
+                    continue
+                pr = rect(best_panel)
+                pt = _find_comprado_button_point((pr.left, pr.top, pr.right, pr.bottom), best_edits)
+                if not pt:
+                    continue
+                before_ped = visible_roots()
+                pos_btn = (pt[1] << 16) | pt[0]
+                post(best_panel, 0x0201, 1, pos_btn)
+                post(best_panel, 0x0202, 0, pos_btn)
+                ped_dialog = None
+                deadline_ped = time.monotonic() + 4
+                while time.monotonic() < deadline_ped:
+                    found_p = [h for h in visible_roots() - before_ped if info(h)[0] == 'TForm_PedCompraProd']
+                    if found_p:
+                        ped_dialog = found_p[0]
+                        break
+                    time.sleep(.15)
+                if ped_dialog:
+                    try:
+                        discovered.extend(_read_comprado_suppliers(ped_dialog))
+                    finally:
+                        post(ped_dialog, 0x0010)
+                        for _ in range(25):
+                            if ped_dialog not in visible_roots():
+                                break
+                            time.sleep(.08)
+            finally:
+                post(distrib, 0x0010)
+                for _ in range(25):
+                    if distrib not in visible_roots():
+                        break
+                    time.sleep(.08)
+            if discovered:
+                break
+        return list(dict.fromkeys(discovered))
+    except Exception as error:
+        registrar_evento('fallback_produtos_f7', 'WARNING', motivo=str(error) or type(error).__name__)
+        return []
+    finally:
+        if opened_by_us and form:
+            post(form, 0x0010)
+            for _ in range(25):
+                if form not in forms('TForm_Produtos'):
+                    break
+                time.sleep(.08)
+        for ped in forms('TForm_ORCA_PED_COMPRA')[:1]:
+            u.SendMessageW(u.GetParent(ped), 0x222, ped, 0)
+
+
 def query_invoice(invoice):
     plan = search_plan(invoice)
     if not plan or not invoice['cnpj'] or not invoice['key']:
@@ -1655,31 +1902,47 @@ def query_invoice(invoice):
     order_cache = {}
     search_error = ''
     tried = []
-    for mode, search in plan:
-        tried.append(f'{mode} “{search}”')
-        try:
-            choose_radio(form, mode)
-            entries = search_order_list(form, grid, edit, search)
-            captured = read_invoice_orders(invoice, entries, main, edit, grid, search, cache=order_cache)
-        except ConsultaIncompleta as error:
-            if not found_orders:
-                raise
-            search_error = f'Busca por {mode} (“{search}”) incompleta. {error}'
-            break
-        for order in captured:
-            number = order['id'].lstrip('0')
-            previous = found_orders.get(number)
-            if previous:
-                if previous['supplier_cnpj'] != order['supplier_cnpj']:
-                    raise ConsultaIncompleta(f'O CNPJ lido para o pedido {number} mudou entre as consultas.')
-                if previous.get('items') and not previous.get('items_error'):
-                    if order.get('items_error'):
-                        continue
-                    if order.get('items') and previous['items'] != order['items']:
-                        raise ConsultaIncompleta(f'Os itens lidos para o pedido {number} mudaram entre as consultas.')
-            found_orders[number] = order
-        if search_covers_invoice(invoice, found_orders):
-            break
+    tried_pairs = set()
+
+    def _run_search_plan(search_entries, suffix=''):
+        nonlocal search_error
+        for mode, search in search_entries:
+            tried_pairs.add((mode, search))
+            tried.append(f'{mode} “{search}”{suffix}')
+            try:
+                choose_radio(form, mode)
+                entries = search_order_list(form, grid, edit, search)
+                captured = read_invoice_orders(invoice, entries, main, edit, grid, search, cache=order_cache)
+            except ConsultaIncompleta as error:
+                if not found_orders:
+                    raise
+                search_error = f'Busca por {mode} (“{search}”) incompleta. {error}'
+                break
+            for order in captured:
+                number = order['id'].lstrip('0')
+                previous = found_orders.get(number)
+                if previous:
+                    if previous['supplier_cnpj'] != order['supplier_cnpj']:
+                        raise ConsultaIncompleta(f'O CNPJ lido para o pedido {number} mudou entre as consultas.')
+                    if previous.get('items') and not previous.get('items_error'):
+                        if order.get('items_error'):
+                            continue
+                        if order.get('items') and previous['items'] != order['items']:
+                            raise ConsultaIncompleta(f'Os itens lidos para o pedido {number} mudaram entre as consultas.')
+                found_orders[number] = order
+            if search_covers_invoice(invoice, found_orders):
+                break
+
+    _run_search_plan(plan)
+    if not found_orders:
+        discovered_suppliers = discover_suppliers_via_product_f7(main, invoice)
+        extra_plan = _comprado_fallback_terms(discovered_suppliers, tried_pairs)
+        if extra_plan:
+            u.SendMessageW(u.GetParent(form), 0x222, form, 0)
+            time.sleep(.2)
+            choose_radio(form, 'Pedidos')
+            ensure_all_branches(form, grid)
+            _run_search_plan(extra_plan, suffix=' (via F7 produtos)')
     filters_used = (
         f'aba Pedidos · empresa TODAS · tentativas: {", ".join(tried)} · '
         'período e status padrão da tela'
