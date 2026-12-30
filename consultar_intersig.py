@@ -794,15 +794,23 @@ def _catalog_text_matches_row(row, texts):
     if not joined:
         return False
     compact = joined.replace(' ', '')
-    old_ref = clean(row.get('reference') or '').replace(' ', '')
-    if len(old_ref) >= 8:
-        return old_ref[:-1] in compact
-    if len(old_ref) >= 5:
-        return old_ref in compact
+    joined_words = set(joined.split())
+    raw_ref = clean(row.get('reference') or '').replace(' ', '')
+    if len(raw_ref) >= 8:
+        return raw_ref[:-1] in compact
+    if len(raw_ref) >= 5:
+        if raw_ref in compact:
+            return True
+        raw_upper = str(row.get('reference') or '').strip().upper()
+        reg_match = re.fullmatch(r'([A-Z0-9]{4,})[-.](?:BR|BZ)', raw_upper)
+        if reg_match:
+            base_ref = clean(reg_match[1]).replace(' ', '')
+            if len(base_ref) >= 4 and base_ref in joined_words:
+                return True
+        return False
     name_words = [w for w in clean(row.get('name') or '').split() if len(w) >= 4]
     if not name_words:
         return False
-    joined_words = set(joined.split())
     matched = sum(1 for w in name_words[:5] if w in joined_words or any(jw.startswith(w) for jw in joined_words))
     return matched >= min(2, len(name_words))
 
@@ -1467,6 +1475,10 @@ def read_order_list(form, grid):
                              'na tela de Pedidos e tente novamente.')
 
 
+def _extract_matricial_heading(text):
+    return re.search(r'ORDEM DE COMPRA\s+N[º°Oo.]?\.?\s*(\d+)', text or '', re.I)
+
+
 def wait_matricial(before, number):
     """Só devolve uma visualização cujo cabeçalho confirme o número do pedido."""
     deadline = time.monotonic() + 8
@@ -1478,10 +1490,41 @@ def wait_matricial(before, number):
         previews = [handle for handle in added if info(handle)[0] == 'TForm_Rel']
         if previews:
             report = one(previews, 'O F3 abriu mais de um relatório. Confira o Intersig.')
-            content = '\n'.join(' '.join(row) for row in lines(words(capture(report))))
-            heading = re.search(r'ORDEM DE COMPRA\s+N[º°Oo.]?\.?\s*(\d+)', content, re.I)
+            content = ''
+            heading = None
+            for handle in enum(report):
+                win_text = control_text(handle)
+                if 'ORDEM DE COMPRA' in win_text.upper():
+                    maybe = _extract_matricial_heading(win_text)
+                    if maybe:
+                        content = win_text
+                        heading = maybe
+                        break
+            if heading is None:
+                img = capture(report)
+                content = '\n'.join(' '.join(row) for row in lines(words(img)))
+                heading = _extract_matricial_heading(content)
+                if heading and int(heading[1]) != int(number):
+                    upscaled = img.resize((img.width * 2, img.height * 2), Image.Resampling.LANCZOS)
+                    up_content = '\n'.join(' '.join(row) for row in lines(words(upscaled)))
+                    up_heading = _extract_matricial_heading(up_content)
+                    if up_heading:
+                        content = up_content
+                        heading = up_heading
             if heading:
                 if int(heading[1]) != int(number):
+                    from diagnostico import registrar_evento
+                    title = info(report)[1]
+                    header_line = next(
+                        (ln.strip() for ln in content.splitlines() if 'ORDEM DE COMPRA' in ln.upper()),
+                        '',
+                    )[:120]
+                    registrar_evento('f3_numero', 'WARNING', esperado=number, lido=heading[1],
+                                     titulo=title, linha=header_line, motivo='ordem_divergente')
+                    try:
+                        close_order_preview(report, before, number)
+                    except ConsultaIncompleta:
+                        pass
                     raise ConsultaIncompleta(f'O F3 mostrou outra ordem no lugar do pedido {number}.')
                 return report, content
         time.sleep(.20)
@@ -1536,6 +1579,49 @@ def supplier_in_matricial(grid, index, number):
             upscaled = img.resize((img.width * 2, img.height * 2), Image.Resampling.LANCZOS)
             upscaled_content = '\n'.join(' '.join(row) for row in lines(words(upscaled)))
             identity = supplier_cnpj_from_report(upscaled_content)
+        if not identity:
+            header_crop = img.crop((0, 0, img.width, max(120, int(img.height * 0.42))))
+            header_words = words(header_crop)
+            # words() amplia a imagem em 2x; dividir coordenadas por 2 para voltar ao espaço 1x.
+            supplier_y = [w['y'] / 2 for w in header_words if re.search(r'^(?:CLIENTE|FORNECEDOR)', w['text'], re.I)]
+            min_y = min(supplier_y) if supplier_y else None
+            end_y = [w['y'] / 2 for w in header_words
+                     if min_y is not None and w['y'] / 2 > min_y + 4
+                     and re.search(r'^(?:TELEFONES?|VENDEDOR|PRODUTO)', w['text'], re.I)]
+            max_y = min(end_y) if end_y else header_crop.height
+            cpf_words = [
+                w for w in header_words
+                if re.search(r'CPF|CNPJ', w['text'], re.I)
+                and (min_y is None or min_y <= w['y'] / 2 <= max_y)
+            ]
+            for w in cpf_words[:2]:
+                wx, wy, ww, wh = w['x'] / 2, w['y'] / 2, w['width'] / 2, w['h'] / 2
+                left = max(0, int(wx) - 8)
+                upper = max(0, int(wy) - 4)
+                right = min(header_crop.width, int(wx + ww) + 320)
+                lower = min(header_crop.height, int(wy + wh) + 6)
+                if right <= left + 4 or lower <= upper + 4:
+                    continue
+                bounds = (left, upper, right, lower)
+                for scale in (2, 3, 4):
+                    line_text = isolated_cell(header_crop, bounds, scale=scale)
+                    identity = supplier_cnpj_from_report('Cliente : X\n' + line_text)
+                    if identity:
+                        upscaled_content = line_text
+                        break
+                if identity:
+                    break
+                crop_line = header_crop.crop(bounds)
+                nearest_tile = ImageOps.expand(
+                    crop_line.resize((crop_line.width * 3, crop_line.height * 3), Image.Resampling.NEAREST),
+                    border=16,
+                    fill=(255, 255, 255),
+                )
+                line_text = '\n'.join(' '.join(row) for row in lines(words(nearest_tile)))
+                identity = supplier_cnpj_from_report('Cliente : X\n' + line_text)
+                if identity:
+                    upscaled_content = line_text
+                    break
         if not identity:
             from diagnostico import registrar_evento
             full = upscaled_content or content
@@ -1704,6 +1790,14 @@ def _read_comprado_suppliers(dialog):
     grid = one(children(dialog, 'TDBGrid'), 'Grade de pedidos em aberto não encontrada.')
     img = capture(grid)
     borders = [x for x in range(1, img.width - 1) if img.getpixel((x, 2)) == (192, 192, 192)]
+    if len(borders) < 6:
+        borders = []
+        for x in range(1, img.width - 1):
+            px = img.getpixel((x, 2))
+            r, g, b = px[:3]
+            if abs(r - g) <= 4 and abs(g - b) <= 4 and 175 <= r <= 210:
+                if not borders or x - borders[-1] > 10:
+                    borders.append(x)
     if len(borders) < 6:
         return []
     columns = list(range(len(borders) - 1))

@@ -68,11 +68,12 @@ def montar_versao(pasta, commit):
             codigo.extractall(app)
         instalador = app / 'Instalar Leitor.ps1'
         original = instalador.read_text(encoding='utf-8-sig')
-        procurar = "$python = Join-Path $env:LOCALAPPDATA 'Python\\pythoncore-3.14-64\\python.exe'"
-        if procurar not in original:
-            raise ValueError('A configuração de Python no instalador do leitor mudou.')
         portatil = "$python = Join-Path $PSScriptRoot 'python\\python.exe'"
-        instalador.write_text(original.replace(procurar, portatil), encoding='utf-8-sig')
+        if portatil not in original:
+            procurar = "$python = Join-Path $env:LOCALAPPDATA 'Python\\pythoncore-3.14-64\\python.exe'"
+            if procurar not in original:
+                raise ValueError('A configuração de Python no instalador do leitor mudou.')
+            instalador.write_text(original.replace(procurar, portatil), encoding='utf-8-sig')
         run([str(app / 'python' / 'python.exe'), '-B', '-X', 'utf8', 'verificar_conferencia.py'],
             cwd=app, check=True)
         for nome in ('ESTADO_E_PROXIMOS_PASSOS.md', 'ler-grade.ps1', 'sondar_intersig_segundo_plano.py',

@@ -1,8 +1,11 @@
 ﻿# Run in a normal PowerShell. Only the verified package copy is elevated.
 $ErrorActionPreference = 'Stop'
-$python = Join-Path $env:LOCALAPPDATA 'Python\pythoncore-3.14-64\python.exe'
+$python = Join-Path $PSScriptRoot 'python\python.exe'
+if (-not (Test-Path -LiteralPath $python -PathType Leaf)) {
+    $python = Join-Path $env:LOCALAPPDATA 'Python\pythoncore-3.14-64\python.exe'
+}
 if (-not (Test-Path -LiteralPath $python -PathType Leaf)) { throw 'O Python 3.14 do projeto não foi localizado.' }
-$readerVersion = 47
+$readerVersion = 52
 $targetName = "ConferenciaComprasLeitor-v$readerVersion"
 $readerStage = Join-Path ([IO.Path]::GetTempPath()) ('conferencia-leitor-' + [Guid]::NewGuid().ToString('N'))
 $null = New-Item -ItemType Directory -Path $readerStage

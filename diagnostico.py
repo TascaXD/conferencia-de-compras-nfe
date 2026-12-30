@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 import re
 
-VERSAO_APP = '47'
+VERSAO_APP = '52'
 MAX_LOG_BYTES = 512 * 1024
 BACKUP_COUNT = 3
 MAX_RECORTES = 20

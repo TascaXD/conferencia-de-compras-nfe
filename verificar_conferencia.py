@@ -3271,6 +3271,108 @@ PILOT_XML = None
 
 
 class PilotoTests(unittest.TestCase):
+    def test_v49_referencia_alfanumerica_com_hifen_sem_gtin_no_pedido_e_controle_negativo(self):
+        invoice = {
+            'key': '31261253296273003298550230025789531779862594',
+            'number': '2578953',
+            'supplier': 'BLACK & DECKER DO BRASIL LTDA',
+            'cnpj': '53296273003298',
+            'recipient': '04912543000306',
+            'items': [{
+                'line': '3',
+                'code': 'MIXF-BR',
+                'gtin': '7898735587759',
+                'qty': Decimal('10'),
+                'unit': 'PC',
+                'name': 'MULTI PROCESSADOR E MIXER 2X1 127V',
+                'order': '',
+            }],
+        }
+        source_ok = {
+            'invoice_key': invoice['key'],
+            'complete': True,
+            'supplier_cnpj': '53296273003298',
+            'branches': {'04912543000306': 'FILIAL SC'},
+            'orders': [{
+                'id': '97429',
+                'branch': 'MATRIZ',
+                'supplier_cnpj': '53296273003298',
+                'items': [{
+                    'sku': '058775',
+                    'gtin': '058775',
+                    'reference': 'MIXF-BR',
+                    'name': 'MULTI PROCESSADOR E MIXER BLACK+DECKER 2 EM 1 FREESTYLE 127V - MIXF',
+                    'qty': Decimal('10'),
+                    'unit': 'UND',
+                }],
+            }],
+        }
+        rows_ok, _, _, _ = evaluate(invoice, source_ok)
+        self.assertTrue(rows_ok[0][2].startswith('Vinculado'), rows_ok)
+
+        source_other_gtin = {
+            'invoice_key': invoice['key'],
+            'complete': True,
+            'supplier_cnpj': '53296273003298',
+            'branches': {'04912543000306': 'FILIAL SC'},
+            'orders': [{
+                'id': '97429',
+                'branch': 'MATRIZ',
+                'supplier_cnpj': '53296273003298',
+                'items': [{
+                    'sku': '058775',
+                    'gtin': '7899999999999',
+                    'reference': 'MIXF-BR',
+                    'name': 'MULTI PROCESSADOR E MIXER BLACK+DECKER 2 EM 1 FREESTYLE 127V - MIXF',
+                    'qty': Decimal('10'),
+                    'unit': 'UND',
+                }],
+            }],
+        }
+        rows_bad, _, _, _ = evaluate(invoice, source_other_gtin)
+        self.assertFalse(rows_bad[0][2].startswith('Vinculado'), rows_bad)
+
+    def test_v48_catalogo_sufixo_regional_mixf_br_e_controle_negativo(self):
+        import consultar_intersig as ci
+
+        row = {
+            'sku': '058775',
+            'reference': 'MIXF-BR',
+            'name': "MULTI PROCESSADOR E MIXER BLACK+DECKER 2 EM 1 FREESTYLE 127'/ -",
+        }
+        good_texts = [
+            'MULTI PROCESSADOR E MIXER BLACK+DECKER 2 EM 1 FREESTYLE 127V - MIXF '
+            'TIGELA DE VIDRO COM 4 LÂMINAS 300W DE POTÊNCIA',
+        ]
+        bad_texts = [
+            'LIQUIDIFICADOR E PROCESSADOR BLACK+DECKER FREESTYLE LP320 127V - LP320',
+        ]
+        self.assertTrue(ci._catalog_text_matches_row(row, good_texts))
+        self.assertFalse(ci._catalog_text_matches_row(row, bad_texts))
+        self.assertFalse(ci._catalog_text_matches_row(
+            {'sku': '000001', 'reference': 'LP32-BR', 'name': 'LIQUIDIFICADOR FREESTYLE'},
+            ['LIQUIDIFICADOR FREESTYLE LP320 127V - LP320'],
+        ))
+        self.assertFalse(ci._catalog_text_matches_row(
+            {'sku': '000002', 'reference': 'MIXF-BR', 'name': 'MULTI PROCESSADOR E MIXER BLACK+DECKER 127V'},
+            ['MULTI PROCESSADOR E MIXER BLACK+DECKER 220V - MIXG'],
+        ))
+
+    def test_v48_xml_cte_e_malformado_sem_crash(self):
+        import tempfile
+        import xml.etree.ElementTree as ET
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cte_path = Path(tmp) / 'teste-cte.xml'
+            cte_path.write_text('<cteProc><CTe><infCte Id="CTe123"/></CTe></cteProc>', encoding='utf-8')
+            with self.assertRaisesRegex(ValueError, 'CT-e'):
+                read_invoice(cte_path)
+
+            bad_path = Path(tmp) / 'quebrado.xml'
+            bad_path.write_text('<nfeProc><NFe>', encoding='utf-8')
+            with self.assertRaises(ET.ParseError):
+                read_invoice(bad_path)
+
     def test_acco_opcional(self):
         pilot_orders = Path(__file__).with_name('pedidos-acco-piloto.json')
         if PILOT_XML is None or not PILOT_XML.is_file() or not pilot_orders.is_file():

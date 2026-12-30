@@ -16,7 +16,7 @@ from importar_pedidos import (DESTINATION_BRANCHES, cnpj, confirmed_description_
                              import_orders, numeric_supplier_reference, supplier_relationship)
 
 
-from identidade_produto import (PACK_TOKEN, pack_sizes, pack_unit, compact_model_key,
+from identidade_produto import (PACK_TOKEN, SPECIFICATION_TOKEN, pack_sizes, pack_unit, compact_model_key,
                                  declared_product_models, extract_exact_order_ref_matches, homoglyph_model_key,
                                  invoice_models, is_strict_homoglyph_match, linkable_model_tokens,
                                  model_differences, model_tokens, model_warnings, own_model_tokens,
@@ -353,6 +353,15 @@ def evaluate_with_differences(invoice, source, choices=None):
                     matched = compact_models.get(ckey, set())
                 exact_model_skus.update(matched)
         elif not barcode:
+            invoice_code = item['code'].strip().upper()
+            if (len(invoice_code) >= 5 and not PACK_TOKEN.fullmatch(invoice_code)
+                    and not SPECIFICATION_TOKEN.fullmatch(invoice_code)
+                    and sum(c.isalpha() for c in invoice_code) >= 2
+                    and (any(c.isdigit() for c in invoice_code)
+                         or re.fullmatch(r'[A-Z]{4,}-(?:BR|BZ)', invoice_code))):
+                for candidate_sku in order_references.get(invoice_code, ()):
+                    if not codes[candidate_sku]:
+                        exact_model_skus.add(candidate_sku)
             for invoice_model in linkable_fiscal:
                 matched = declared_models.get(invoice_model, set()) | description_models.get(invoice_model, set())
                 if not matched and (key := homoglyph_model_key(invoice_model)):

@@ -15,7 +15,7 @@ from uuid import uuid4
 from canal_leitor import limite_resposta, nome_canal, pid_do_canal
 
 
-VERSAO_LEITOR = 47
+VERSAO_LEITOR = 52
 
 
 class ExecucaoElevada(c.Structure):
