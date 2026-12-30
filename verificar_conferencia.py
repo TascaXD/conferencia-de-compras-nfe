@@ -3039,6 +3039,126 @@ class BlindagemV32Tests(unittest.TestCase):
         self.assertEqual(screen_inches('MONITOR 23,8 DELL FULL HD'), {Decimal('23.8')})
         self.assertEqual(screen_inches('MONITOR 21,5” FULL HD'), {Decimal('21.5')})
 
+    def test_v46_recupera_referencias_longas_sem_subtoken_e_protege_bwz(self):
+        from consultar_intersig import _apply_catalog_text_to_row
+
+        for full_ref, title in (
+            ('GV-N5080WF3OC-16G', 'PLACA DE VIDEO GIGABYTE RTX 5080 WINDFORCE OC - GV-N5080WF3OC-16G'),
+            ('NE75080019T2-GB', 'PLACA DE VIDEO PALIT RTX 5080 GAMINGPRO - NE75080019T2-GB'),
+            ('HM-TD2618-7/G0', 'CAMERA TERMICA HIKVISION - HM-TD2618-7/G0'),
+            ('9659-553-111', 'HEADSET JABRA EVOLVE2 65 - 9659-553-111'),
+            ('UAP-AC-M-PRO', 'ACCESS POINT UBIQUITI UNIFI MESH - UAP-AC-M-PRO'),
+            ('JBLSTRMTALKBLK', 'MICROFONE JBL STREAM TALK - JBLSTRMTALKBLK'),
+        ):
+            row = {'sku': '001', 'reference': full_ref[:11], 'name': title[:50]}
+            _apply_catalog_text_to_row(row, [title])
+            self.assertEqual(row['reference'], full_ref)
+
+        lg_row = {'sku': '057516', 'reference': '75UN85CBPSA', 'name': 'SMART TV LG 75 - 75UN85CBPSA'}
+        _apply_catalog_text_to_row(
+            lg_row,
+            ['SMART TV LG 75 - 75UN85CBPSA', 'Modelo completo LG 75UN85CBPSA.BWZ bivolt'],
+        )
+        self.assertEqual(lg_row['reference'], '75UN85CBPSA')
+
+    def test_v46_especificacoes_tecnicas_nao_viram_modelo_e_sufixo_br_com_gtin(self):
+        from identidade_produto import model_warnings, own_model_tokens, product_conflicts
+
+        for spec in (
+            '2/TIPOC/SD/TF/RJ45', 'PROCESSAD.127V', '10/100MBPS', '10/100/1000T',
+            'AM4/8', 'CORES/16', 'THREADS/4.6GHZ/20MB', '2X9AH', '6BAT.7AH',
+            '1EXP24V', 'S.220V', 'S110/220',
+        ):
+            self.assertEqual(own_model_tokens(f'PRODUTO {spec}'), set(), spec)
+
+        item = {'code': 'BDV2100-BR', 'name': 'ASPIRADOR PORTATIL 127V', 'unit': 'UN'}
+        row = {'sku': '057616', 'name': 'ASPIRADOR PORTATIL BDV2100 127V', 'unit': 'UND', 'reference': 'BDV2100'}
+        self.assertEqual(product_conflicts(item, row, same_barcode=True), [])
+        self.assertEqual(model_warnings(item, row, same_barcode=True), [])
+        self.assertIn('modelo', product_conflicts(item, row, same_barcode=False))
+
+        # Controle negativo: diferença real de numeração continua bloqueando com mesmo GTIN.
+        real_conflict = product_conflicts(
+            {'code': 'EX520', 'name': 'ROTEADOR TP-LINK EX520', 'unit': 'UN'},
+            {'sku': '053916', 'name': 'ROTEADOR TP-LINK EX511', 'unit': 'UND', 'reference': 'EX511'},
+            same_barcode=True,
+        )
+        self.assertIn('modelo', real_conflict)
+
+    def test_v46_vincula_part_number_numerico_no_xprod_em_sem_gtin(self):
+        from consultar_intersig import _unmatched_order_rows, priority_orders_cover_invoice
+
+        invoice = {
+            'key': '2' * 44,
+            'number': '28652',
+            'supplier': 'KLINT DISTRIBUIDORA LTDA',
+            'cnpj': '02195445000957',
+            'recipient': '04912543000306',
+            'items': [{
+                'line': '1',
+                'code': '53160',
+                'name': '17716004 LIGHTERA-CABO OPTICO CFOA-SM-DD-S 24F',
+                'gtin': 'SEM GTIN',
+                'qty': Decimal(1),
+                'unit': 'MT',
+                'order': '',
+            }],
+        }
+        order = {
+            'id': '97500',
+            'branch': 'FILIAL SC',
+            'supplier_cnpj': '02195445000957',
+            'items': [{
+                'sku': '040001',
+                'gtin': '',
+                'reference': '',
+                'name': 'CABO OPTICO CFOA-SM-DD-S 24F - 17716004',
+                'unit': 'MT',
+                'qty': '1.00',
+            }],
+        }
+        source = {
+            'invoice_key': invoice['key'],
+            'supplier_cnpj': invoice['cnpj'],
+            'complete': True,
+            'orders': [order],
+        }
+        rows, _, _, _ = evaluate(invoice, source)
+        self.assertEqual(rows[0][2], 'Vinculado ao pedido 97500')
+        self.assertTrue(priority_orders_cover_invoice(invoice['items'], [order], 'FILIAL SC'))
+        self.assertEqual(_unmatched_order_rows(invoice, [order]), [])
+
+        # Controle negativo: número curto (<6 dígitos) ou citado após PARA não vincula.
+        neg_invoice = {
+            **invoice,
+            'items': [{
+                'line': '1',
+                'code': '53160',
+                'name': 'CABO OPTICO PARA 17716004',
+                'gtin': 'SEM GTIN',
+                'qty': Decimal(1),
+                'unit': 'MT',
+                'order': '',
+            }],
+        }
+        neg_rows, _, _, _ = evaluate(neg_invoice, source)
+        self.assertFalse(neg_rows[0][2].startswith('Vinculado'))
+        short_invoice = {
+            **invoice,
+            'items': [{
+                'line': '1',
+                'code': '53160',
+                'name': '12345 CABO OPTICO',
+                'gtin': 'SEM GTIN',
+                'qty': Decimal(1),
+                'unit': 'MT',
+                'order': '',
+            }],
+        }
+        short_order = {**order, 'items': [{**order['items'][0], 'name': 'CABO OPTICO - 12345', 'reference': '12345'}]}
+        short_rows, _, _, _ = evaluate(short_invoice, {**source, 'orders': [short_order]})
+        self.assertFalse(short_rows[0][2].startswith('Vinculado'))
+
 
 PILOT_XML = None
 

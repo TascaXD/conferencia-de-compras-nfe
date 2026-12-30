@@ -7,23 +7,38 @@ from importar_pedidos import voltage_ranges
 
 
 MODEL_TOKEN = r'[A-Z0-9]+(?:[._/-]+[A-Z0-9]+)*'
-STRUCTURED_PART_NUMBER = re.compile(r'(?<![\d./-])(?:\d{3}-\d{6}|\d{6,8}-\d{2})(?![\d./-])')
+STRUCTURED_PART_NUMBER = re.compile(
+    r'(?<![\d./-])(?:\d{3}-\d{6}|\d{6,8}-\d{2}|\d{3,5}-\d{3}-\d{3,4}|\d-\d{6}-\d{5}-\d)(?![\d./-])'
+)
 SPECIFICATION_TOKEN = re.compile(
     r'(?:'
     r'(?:RTX|GTX|RX|GT)[-.\s]?\d{3,4}(?:\s*(?:TI|SUPER|XT|XTX))?|\d{4}XTX?|'
     r'WIN(?:DOWS)?[-.]?\d+(?:[-.]?(?:PRO|HOME|SL))?|WIND\d+(?:[-.]?(?:PRO|HOME))?|'
-    r'IR[-._]?\d+M|LGA[-.]?\d+|AM[45]|I[3579](?:/I[3579])+|'
+    r'IR[-._]?\d+M|LGA[-.]?\d+|AM[45](?:/\d+)?|I[3579](?:/I[3579])+|'
+    r'(?:CORES?|NUCLEOS?|THREADS?)/\d+(?:[.,]\d+)?(?:GHZ|MHZ|MB|KB)?(?:/\d+(?:[.,]\d+)?(?:GHZ|MHZ|MB|KB))*|'
     r'CAT[567][AE]?(?:/CAT[567][AE]?)+|\d+(?:[.,]\d+)?[KMGT]B/\d+(?:[.,]\d+)?[KMGT]B|'
     r'NBR[-.]?\d{4,5}|RS[-.]?232|RS[-.]?485|\d{1,2}AWG|G[-.]?65[27][A-Z0-9]*|'
     r'\d+(?:[.,]\d+)?X\d+(?:[.,]\d+)?(?:X\d+(?:[.,]\d+)?)?(?:MM|CM|M)?|'
     r'\d+[.,]\d+-\d+(?:[.,]\d+)?MM|\d+[.,]\d+M|'
     r'\d+(?:MT/S|RPM|DPI|DB|ML)|80PLUS|H\.26[45]\+?|1D/2D|RJ-?45(?:/USB)?|T568A/B|'
+    r'10/100(?:/1000)?(?:T|TX|M|MBPS|GBPS)?|'
+    r'\d+(?:X\d+(?:[.,]\d+)?|BAT\.?\d+(?:[.,]\d+)?)AH|'
+    r'\d+EXP\d+V|'
+    r'[ES]\.?\d{2,3}(?:/\d{2,3})*V|[ES]\.?(?:110|115|120|127|220)(?:/(?:110|115|120|127|220))+|'
+    r'[A-Z]{4,}\.\d{2,3}V|'
+    r'\d+(?:[.,]\d+)?/USB|'
+    r'(?:[A-Z0-9]+/)*(?:HDMI|VGA|RJ45|TIPOC|TYPEC|USB|SD|TF|PD|AUX)(?:/[A-Z0-9]+)*/(?:HDMI|VGA|RJ45|TIPOC|TYPEC|USB|SD|TF|PD|AUX)(?:/[A-Z0-9]+)*|'
     r'Q?SFP(?:\+|28|56)?|(?:AX|AC|BE)\d{3,4}|'
     r'\d+/\d+V|\d+V/\d+HZ|(?:BIV(?:OLT)?|BI|\d{2,3}V?)/(?:TS|\d{2,3}V?)|'
     r'\d{3,4}P|\d{3,5}K|\d+LM|'
     r'[0-9]+(?:[.,][0-9]+)?(?:V(?:AC|DC)?|K?VA|K?W|A|MA|MAH|MM|CM|[KMGT]?B(?:PS|/S)?|[KMG]?HZ)'
     r')'
 )
+REGIONAL_MODEL_SUFFIXES = frozenset({'BR', 'BZ'})
+NON_MODEL_TRAILING_REFS = frozenset({
+    'PRETO/TRANSPARENTE', 'PRETO/BRANCO', 'BRANCO/PRETO', 'AZUL/BRANCO',
+    'PRETO/CINZA', 'SEM/FIO', 'COM/FIO',
+})
 HOMOGLYPH_TABLE = str.maketrans({'O': '0', 'I': '1'})
 NON_MODEL_PREFIXES = {
     'DE', 'DA', 'DO', 'COM', 'SEM', 'POR', 'PARA', 'MOD', 'REF', 'COD', 'KIT', 'CX', 'PCT', 'UN', 'UND',
@@ -270,6 +285,43 @@ def _is_truncated_end_prefix(first, second, fiscal_name, ordered_name):
     return bool(re.search(rf'(?:^|[\s-]){re.escape(shorter)}[\s-]*$', short_text))
 
 
+def _is_regional_suffix_only(fiscal, ordered, suffix):
+    if suffix not in REGIONAL_MODEL_SUFFIXES:
+        return False
+    shorter, longer = sorted(((fiscal or '').strip().upper(), (ordered or '').strip().upper()), key=len)
+    if not shorter or not longer.startswith(shorter):
+        return False
+    return bool(re.fullmatch(rf'{re.escape(shorter)}[-._/]{re.escape(suffix)}', longer))
+
+
+def extract_exact_order_ref_matches(item_name, candidate_refs):
+    subject = without_compatibility(item_name).upper()
+    subject_tokens = {
+        tok.strip('._/-')
+        for tok in re.findall(MODEL_TOKEN, subject)
+        if tok.strip('._/-')
+    }
+    matched = []
+    for raw_ref in candidate_refs:
+        ref = str(raw_ref or '').strip().upper().strip('._/-')
+        if not ref or ref not in subject_tokens or len(ref) < 6:
+            continue
+        if ref in NON_MODEL_TRAILING_REFS or PACK_TOKEN.fullmatch(ref) or SPECIFICATION_TOKEN.fullmatch(ref):
+            continue
+        if ref.isdigit():
+            if 6 <= len(ref) <= 12 and int(ref) >= 100000:
+                matched.append(ref)
+        elif ref.isalpha():
+            if len(ref) >= 10:
+                matched.append(ref)
+        elif re.fullmatch(r'[A-Z]+(?:[-/][A-Z]+)+', ref):
+            if len(ref) >= 8:
+                matched.append(ref)
+        elif any(c.isalpha() for c in ref) and any(c.isdigit() for c in ref):
+            matched.append(ref)
+    return matched
+
+
 def model_warnings(item, row, same_barcode=False):
     warnings = []
     for fiscal, ordered, suffix in model_differences(item, row):
@@ -277,6 +329,8 @@ def model_warnings(item, row, same_barcode=False):
             continue
         key_f, key_o = compact_model_key(fiscal), compact_model_key(ordered)
         if key_f and key_f == key_o:
+            continue
+        if same_barcode and _is_regional_suffix_only(fiscal, ordered, suffix):
             continue
         if same_barcode and _is_truncated_end_prefix(fiscal, ordered, item['name'], row['name']):
             continue
@@ -637,8 +691,10 @@ def product_conflicts(item, row, same_barcode=False, validated_model='', supplie
                 disjoint_final_parts = True
     has_model_conflict = cpu_conflict or disjoint_declared or disjoint_final_parts
     if not has_model_conflict:
-        for fiscal_model, ordered_model, _ in model_differences(item, row):
+        for fiscal_model, ordered_model, suffix in model_differences(item, row):
             if models_equivalent(fiscal_model, ordered_model):
+                continue
+            if same_barcode and _is_regional_suffix_only(fiscal_model, ordered_model, suffix):
                 continue
             if same_barcode and _is_truncated_end_prefix(fiscal_model, ordered_model, item['name'], row['name']):
                 continue

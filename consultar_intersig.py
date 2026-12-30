@@ -686,18 +686,57 @@ def check_catalog(main, invoice, orders):
         checked.append(detail.get('nItem'))
     return list(products.values()),checked,notes
 
+def _is_valid_catalog_model_token(tok):
+    from identidade_produto import NON_MODEL_TRAILING_REFS
+
+    if len(tok) < 6 or tok in NON_MODEL_TRAILING_REFS:
+        return False
+    if re.search(r'[A-Z]', tok) and re.search(r'[0-9]', tok):
+        return True
+    if re.fullmatch(r'\d+(?:-\d+){1,4}', tok) and len(tok) >= 8:
+        return True
+    if re.fullmatch(r'[A-Z]{2,}(?:[-/][A-Z0-9]+)+', tok) and len(tok) >= 8:
+        return True
+    return False
+
+
 def _extract_catalog_model_tokens(texts):
     tokens = []
     seen = set()
     for text in texts:
         upper = str(text or '').upper()
-        for pattern in (r'[A-Z0-9]+(?:[._/-]+[A-Z0-9]+)*', r'[A-Z0-9]{6,}'):
-            for tok in re.findall(pattern, upper):
-                tok = tok.strip('._/-')
-                if len(tok) >= 6 and re.search(r'[A-Z]', tok) and re.search(r'[0-9]', tok) and tok not in seen:
-                    seen.add(tok)
-                    tokens.append(tok)
+        for tok in re.findall(r'[A-Z0-9]+(?:[._/-]+[A-Z0-9]+)*', upper):
+            tok = tok.strip('._/-')
+            if _is_valid_catalog_model_token(tok) and tok not in seen:
+                seen.add(tok)
+                tokens.append(tok)
+            if '-' in tok:
+                prefix, suffix = tok.split('-', 1)
+                if prefix.isalpha() and len(prefix) >= 4 and not re.search(r'[0-9]', prefix):
+                    suffix = suffix.strip('._/-')
+                    if _is_valid_catalog_model_token(suffix) and suffix not in seen:
+                        seen.add(suffix)
+                        tokens.append(suffix)
     return tokens
+
+
+def _trailing_title_references(texts):
+    from identidade_produto import NON_MODEL_TRAILING_REFS, PACK_TOKEN, SPECIFICATION_TOKEN
+
+    refs = []
+    seen = set()
+    for text in texts:
+        first_line = next((ln.strip() for ln in str(text or '').splitlines() if ln.strip()), '')
+        match = re.search(r'\s+-\s*([A-Z0-9][A-Z0-9._/-]{5,})\s*$', first_line.upper())
+        if not match:
+            continue
+        tok = match[1].strip('._/-')
+        if (not tok or tok in seen or tok in NON_MODEL_TRAILING_REFS
+                or PACK_TOKEN.fullmatch(tok) or SPECIFICATION_TOKEN.fullmatch(tok)):
+            continue
+        seen.add(tok)
+        refs.append(tok)
+    return refs
 
 
 def _apply_catalog_text_to_row(row, catalog_texts):
@@ -707,26 +746,46 @@ def _apply_catalog_text_to_row(row, catalog_texts):
     changed = False
     old_name = str(row.get('name') or '').strip()
     best_name = old_name
+    first_lines = []
     for text in cleaned:
         first_line = next((ln.strip() for ln in text.splitlines() if ln.strip()), '')
+        if first_line:
+            first_lines.append(first_line)
         if len(first_line) > len(best_name) and re.search(r'[A-Za-z]', first_line):
             best_name = first_line
     if best_name != old_name:
         row['name'] = best_name
         changed = True
     old_ref = str(row.get('reference') or '').strip().upper()
-    tokens = _extract_catalog_model_tokens(cleaned)
+    title_refs = _trailing_title_references(cleaned)
     if old_ref:
-        exact_prefix = sorted({tok for tok in tokens if len(tok) > len(old_ref) and tok.startswith(old_ref)})
-        candidates = exact_prefix
+        if old_ref in title_refs:
+            return changed
+        t_candidates = sorted({t for t in title_refs if len(t) > len(old_ref) and t.startswith(old_ref)})
+        if not t_candidates and len(old_ref) >= 8:
+            t_candidates = sorted({t for t in title_refs if len(t) > len(old_ref) and t.startswith(old_ref[:-1])})
+        if len(t_candidates) == 1:
+            row['reference'] = t_candidates[0]
+            return True
+        tokens = _extract_catalog_model_tokens(cleaned)
+        candidates = sorted({tok for tok in tokens if len(tok) > len(old_ref) and tok.startswith(old_ref)})
         if not candidates and len(old_ref) >= 8:
             candidates = sorted({tok for tok in tokens if len(tok) > len(old_ref) and tok.startswith(old_ref[:-1])})
         if len(candidates) == 1:
-            row['reference'] = candidates[0]
+            candidate = candidates[0]
+            if (old_ref in _extract_catalog_model_tokens(first_lines)
+                    and re.fullmatch(rf'{re.escape(old_ref)}\.(?:BWZ|AWZ|BR|BZ)', candidate)):
+                return changed
+            row['reference'] = candidate
             changed = True
-    elif len(tokens) == 1:
-        row['reference'] = tokens[0]
+    elif len(title_refs) == 1:
+        row['reference'] = title_refs[0]
         changed = True
+    else:
+        tokens = _extract_catalog_model_tokens(cleaned)
+        if len(tokens) == 1:
+            row['reference'] = tokens[0]
+            changed = True
     return changed
 
 
@@ -757,7 +816,19 @@ def _invoice_product_tokens(product):
     return tokens
 
 
+def _row_order_refs(row):
+    refs = set()
+    ref = str(row.get('reference') or '').strip().upper()
+    if ref:
+        refs.add(ref)
+    match = re.search(r'\s+-\s*([0-9]{6,12})\s*$', str(row.get('name') or '').upper())
+    if match:
+        refs.add(match[1])
+    return refs
+
+
 def _unmatched_order_rows(invoice, orders):
+    from identidade_produto import extract_exact_order_ref_matches
     from importar_pedidos import cnpj, gtin, numeric_supplier_reference
 
     products = invoice.get('products') or invoice.get('items') or []
@@ -771,15 +842,19 @@ def _unmatched_order_rows(invoice, orders):
     if not all_rows:
         return []
     row_gtins = {gtin(r.get('gtin')) for r in all_rows if gtin(r.get('gtin'))}
-    row_refs = {str(r.get('reference') or '').strip().upper() for r in all_rows if str(r.get('reference') or '').strip()}
+    row_refs = set()
+    for r in all_rows:
+        row_refs.update(_row_order_refs(r))
     inv_gtins = set()
     inv_tokens = set()
     unmatched_products = []
     for product in products:
         p_gtin = gtin(product.get('gtin'))
         p_tokens = _invoice_product_tokens(product)
-        if not p_gtin and (num_ref := numeric_supplier_reference(product)):
-            p_tokens.add(num_ref)
+        if not p_gtin:
+            if num_ref := numeric_supplier_reference(product):
+                p_tokens.add(num_ref)
+            p_tokens.update(extract_exact_order_ref_matches(product.get('name') or '', row_refs))
         if p_gtin:
             inv_gtins.add(p_gtin)
         inv_tokens.update(p_tokens)
@@ -792,7 +867,8 @@ def _unmatched_order_rows(invoice, orders):
     for row in all_rows:
         r_gtin = gtin(row.get('gtin'))
         r_ref = str(row.get('reference') or '').strip().upper()
-        if (r_gtin and r_gtin in inv_gtins) or (r_ref and r_ref in inv_tokens):
+        r_refs = _row_order_refs(row)
+        if (r_gtin and r_gtin in inv_gtins) or (r_refs & inv_tokens):
             continue
         if not r_ref or len(r_ref) >= 9 or len(str(row.get('name') or '').strip()) >= 45:
             pending.append(row)
@@ -1183,14 +1259,16 @@ def branch_priority(branch, destination):
 
 def priority_orders_cover_invoice(products, orders, destination):
     from identidade_produto import (
-        declared_product_models, linkable_model_tokens, model_tokens, models_equivalent,
-        own_model_tokens, product_conflicts,
+        declared_product_models, extract_exact_order_ref_matches, linkable_model_tokens,
+        model_tokens, models_equivalent, own_model_tokens, product_conflicts,
     )
     from importar_pedidos import confirmed_description_reference, gtin, numeric_supplier_reference
 
     if not isinstance(products, list) or not products:
         return False
     rows = [row for order in orders for row in order['items']]
+    row_ref_sets = [_row_order_refs(row) for row in rows]
+    all_order_refs = set().union(*row_ref_sets) if row_ref_sets else set()
     preferred_skus = {row['sku'] for order in orders if branch_priority(order['branch'], destination) == 0
                       for row in order['items']}
     sku_counts = Counter(row['sku'] for row in rows)
@@ -1233,8 +1311,17 @@ def priority_orders_cover_invoice(products, orders, destination):
                     ref_code = confirmed_description_reference(product)
                 if ref_code:
                     ref_matches = [
-                        candidate for candidate in rows
-                        if str(candidate.get('reference') or '').strip().upper() == ref_code
+                        candidate for candidate, refs in zip(rows, row_ref_sets)
+                        if ref_code in refs
+                    ]
+                    if len(ref_matches) == 1:
+                        row = ref_matches[0]
+            if row is None and not barcode:
+                matched_refs = extract_exact_order_ref_matches(product['name'], all_order_refs)
+                if matched_refs:
+                    ref_matches = [
+                        candidate for candidate, refs in zip(rows, row_ref_sets)
+                        if refs & set(matched_refs)
                     ]
                     if len(ref_matches) == 1:
                         row = ref_matches[0]

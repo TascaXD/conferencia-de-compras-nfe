@@ -17,7 +17,7 @@ from importar_pedidos import (DESTINATION_BRANCHES, cnpj, confirmed_description_
 
 
 from identidade_produto import (PACK_TOKEN, pack_sizes, pack_unit, compact_model_key,
-                                 declared_product_models, homoglyph_model_key,
+                                 declared_product_models, extract_exact_order_ref_matches, homoglyph_model_key,
                                  invoice_models, is_strict_homoglyph_match, linkable_model_tokens,
                                  model_differences, model_tokens, model_warnings, own_model_tokens,
                                  product_conflicts, suffix_difference, without_compatibility)
@@ -287,6 +287,9 @@ def evaluate_with_differences(invoice, source, choices=None):
             reference = str(row.get('reference') or '').strip().upper()
             if reference:
                 order_references[reference].add(sku)
+            title_num_ref = re.search(r'\s+-\s*([0-9]{6,12})\s*$', row['name'].upper())
+            if title_num_ref:
+                order_references[title_num_ref[1]].add(sku)
             own_models = own_model_tokens(row['name'])
             linkable_own = linkable_model_tokens(row['name'], own_models)
             for model in linkable_own:
@@ -340,6 +343,8 @@ def evaluate_with_differences(invoice, source, choices=None):
                     exact_model_skus.update(compact_models.get(ckey, ()))
             elif num_ref := numeric_supplier_reference(item):
                 exact_model_skus.update(order_references.get(num_ref, ()))
+            for matched_ref in extract_exact_order_ref_matches(item['name'], order_references.keys()):
+                exact_model_skus.update(order_references[matched_ref])
             for invoice_model in linkable_fiscal:
                 matched = declared_models.get(invoice_model, set()) | description_models.get(invoice_model, set())
                 if not matched and (key := homoglyph_model_key(invoice_model)):
