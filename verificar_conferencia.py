@@ -372,6 +372,34 @@ class PrioridadeDePedidosTests(unittest.TestCase):
             ['BARCO CLICKSHARE CONFERENCE 2 BOTOES C-10 - R9861611NAB2'],
         ))
 
+        # Referência numérica exata sem GTIN (NF-e 2428): não dispara catálogo.
+        inv_num = {
+            'cnpj': '11561459000180',
+            'products': [
+                {'code': '1016', 'gtin': 'SEM GTIN', 'name': 'ADAP TIPO C 8 EM 1'},
+                {'code': '1083', 'gtin': 'SEM GTIN', 'name': 'BLUETOOTH 5.0'},
+            ],
+        }
+        orders_num = [{'id': '97401', 'supplier_cnpj': '11561459000180', 'items': [
+            {'sku': '045689', 'gtin': '', 'reference': '1016', 'name': 'ADAPTADOR 8 EM 1 TIPO C - 1016'},
+            {'sku': '033765', 'gtin': '', 'reference': '1083', 'name': 'ADAPTADOR BLUETOOTH 5.0 - 1083'},
+        ]}]
+        self.assertEqual(_unmatched_order_rows(inv_num, orders_num), [])
+
+        # Referência curta e descrição curta não disparam catálogo; truncada (>=9) continua disparando.
+        inv_short = {
+            'cnpj': '11561459000180',
+            'products': [{'code': '9999', 'gtin': 'SEM GTIN', 'name': 'CABO USB'}],
+        }
+        orders_short = [{'id': '97401', 'supplier_cnpj': '11561459000180', 'items': [
+            {'sku': '045689', 'gtin': '', 'reference': '1016', 'name': 'ADAPTADOR 8 EM 1'},
+        ]}]
+        self.assertEqual(_unmatched_order_rows(inv_short, orders_short), [])
+        orders_long = [{'id': '97401', 'supplier_cnpj': '11561459000180', 'items': [
+            {'sku': '055378', 'gtin': '', 'reference': 'R9861600D01', 'name': 'BOTAO'},
+        ]}]
+        self.assertEqual(len(_unmatched_order_rows(inv_short, orders_long)), 1)
+
 
 class FiltroEmpresaTests(unittest.TestCase):
     def test_todas_ja_selecionado_preserva_controles(self):
@@ -2438,6 +2466,85 @@ class AuditoriaF7ERobustezTests(unittest.TestCase):
             source = query_invoice(req['invoice'])
         self.assertEqual(search_mock.call_count, 2)
         self.assertEqual([o['id'] for o in source['orders']], ['101', '97275'])
+
+    def test_referencia_numerica_sem_gtin_vincula_e_encerra_busca(self):
+        import consultar_intersig as reader
+        from importar_pedidos import numeric_supplier_reference
+
+        self.assertEqual(numeric_supplier_reference({'code': '1016', 'name': 'ADAP TIPO C 8 EM 1'}), '1016')
+        self.assertEqual(numeric_supplier_reference({'code': '0012', 'name': 'CABO HDMI'}), '')
+        self.assertEqual(numeric_supplier_reference({'code': '12345678', 'name': 'Produto X-12345678-PLUS'}), '')
+
+        invoice = {
+            'key': '2' * 44,
+            'number': '2428',
+            'supplier': 'R. M. N. LEAL',
+            'fantasy': 'CODIGO DOS CABOS',
+            'cnpj': '11561459000180',
+            'recipient': '04912543000306',
+            'items': [
+                dict(line='1', code='1016', name='ADAP TIPO C 8 EM 1 HDMI/PD/USB 3.0', gtin='SEM GTIN', qty=Decimal(10), unit='UN', order=''),
+                dict(line='2', code='1083', name='BLUETOOTH 5.0', gtin='SEM GTIN', qty=Decimal(5), unit='UN', order=''),
+                dict(line='3', code='1100', name='ADAPT DP/VGA 20CM', gtin='SEM GTIN', qty=Decimal(10), unit='UN', order=''),
+                dict(line='4', code='2702', name='CABO VGA 1,80M C/FILTRO', gtin='SEM GTIN', qty=Decimal(10), unit='UN', order=''),
+            ],
+        }
+        order = {
+            'id': '97401',
+            'branch': 'FILIAL SC',
+            'supplier_cnpj': '11561459000180',
+            'items': [
+                dict(sku='045689', gtin='', reference='1016', name='ADAPTADOR 8 EM 1 TIPO C - 1016', qty='10', unit='UND'),
+                dict(sku='033765', gtin='', reference='1083', name='ADAPTADOR BLUETOOTH 5.0 - 1083', qty='5', unit='UND'),
+                dict(sku='033579', gtin='', reference='1100', name='ADAPTADOR DISPLAYPORT X VGA F 20CM - 1100', qty='10', unit='UND'),
+                dict(sku='044691', gtin='', reference='2702', name='CABO VGA 1,80M C/ FILTRO - 2702', qty='10', unit='UND'),
+            ],
+        }
+        source = dict(invoice_key=invoice['key'], supplier_cnpj=invoice['cnpj'], orders=[order], complete=True, branches={})
+        rendered = '\n'.join(line for _, line in summary_report(invoice, source))
+        self.assertIn('Tudo certo.', rendered)
+
+        # Controle negativo: tipo incompatível continua bloqueado.
+        bad_order = {**order, 'items': [
+            dict(sku='045689', gtin='', reference='1016', name='MONITOR LED 24 POL - 1016', qty='10', unit='UND'),
+        ]}
+        bad_inv = {**invoice, 'items': [
+            dict(line='1', code='1016', name='CABO USB - 1016', gtin='SEM GTIN', qty=Decimal(10), unit='UN', order=''),
+        ]}
+        bad_src = dict(invoice_key=bad_inv['key'], supplier_cnpj=bad_inv['cnpj'], orders=[bad_order], complete=True, branches={})
+        bad_rendered = '\n'.join(line for _, line in summary_report(bad_inv, bad_src))
+        self.assertNotIn('Tudo certo.', bad_rendered)
+        self.assertIn('Verificar SKU', bad_rendered)
+
+        # Controle negativo: código curto < 100 não vincula.
+        short_inv = {**invoice, 'items': [
+            dict(line='1', code='0012', name='ADAP TIPO C', gtin='SEM GTIN', qty=Decimal(10), unit='UN', order=''),
+        ]}
+        short_order = {**order, 'items': [
+            dict(sku='045689', gtin='', reference='0012', name='ADAPTADOR TIPO C', qty='10', unit='UND'),
+        ]}
+        short_src = dict(invoice_key=short_inv['key'], supplier_cnpj=short_inv['cnpj'], orders=[short_order], complete=True, branches={})
+        self.assertNotIn('Tudo certo.', '\n'.join(line for _, line in summary_report(short_inv, short_src)))
+
+        # query_invoice deve parar na 1ª tentativa (Razão Social "LEAL").
+        req = reader_request(123, invoice)
+        bounds = type('Rect', (), {'left': 0, 'right': 200})()
+        with (patch.object(reader, 'ready_menu', return_value=1),
+              patch.object(reader, 'forms', return_value=[2]),
+              patch.object(reader, 'choose_radio'),
+              patch.object(reader, 'ensure_all_branches'),
+              patch.object(reader, 'children', side_effect=[[3], [4]]),
+              patch.object(reader, 'rect', return_value=bounds),
+              patch.object(reader.u, 'IsWindowEnabled', return_value=True),
+              patch.object(reader, 'enrich_unmatched_items_from_catalog') as enrich_mock,
+              patch.object(reader, 'search_order_list', return_value=[(0, '97401', 'FILIAL SC', None)]) as search_mock,
+              patch.object(reader, 'read_invoice_orders', return_value=[order])):
+            result = query_invoice(req['invoice'])
+        self.assertEqual(search_mock.call_count, 1)
+        self.assertIn('Razão Social “LEAL”', result['search_filters'])
+        self.assertNotIn('CODIGO', result['search_filters'])
+        self.assertNotIn('CABOS', result['search_filters'])
+        enrich_mock.assert_called_once()
 
     def test_especificacoes_fora_de_model_tokens_bitola_e_cor_apos_para(self):
         from identidade_produto import model_tokens, product_conflicts

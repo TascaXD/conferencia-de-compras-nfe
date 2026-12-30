@@ -758,7 +758,7 @@ def _invoice_product_tokens(product):
 
 
 def _unmatched_order_rows(invoice, orders):
-    from importar_pedidos import cnpj, gtin
+    from importar_pedidos import cnpj, gtin, numeric_supplier_reference
 
     products = invoice.get('products') or invoice.get('items') or []
     if not products or not orders:
@@ -778,6 +778,8 @@ def _unmatched_order_rows(invoice, orders):
     for product in products:
         p_gtin = gtin(product.get('gtin'))
         p_tokens = _invoice_product_tokens(product)
+        if not p_gtin and (num_ref := numeric_supplier_reference(product)):
+            p_tokens.add(num_ref)
         if p_gtin:
             inv_gtins.add(p_gtin)
         inv_tokens.update(p_tokens)
@@ -792,7 +794,8 @@ def _unmatched_order_rows(invoice, orders):
         r_ref = str(row.get('reference') or '').strip().upper()
         if (r_gtin and r_gtin in inv_gtins) or (r_ref and r_ref in inv_tokens):
             continue
-        pending.append(row)
+        if not r_ref or len(r_ref) >= 9 or len(str(row.get('name') or '').strip()) >= 45:
+            pending.append(row)
     return pending
 
 
@@ -1180,10 +1183,10 @@ def branch_priority(branch, destination):
 
 def priority_orders_cover_invoice(products, orders, destination):
     from identidade_produto import (
-        declared_product_models, linkable_model_tokens, models_equivalent,
+        declared_product_models, linkable_model_tokens, model_tokens, models_equivalent,
         own_model_tokens, product_conflicts,
     )
-    from importar_pedidos import confirmed_description_reference, gtin
+    from importar_pedidos import confirmed_description_reference, gtin, numeric_supplier_reference
 
     if not isinstance(products, list) or not products:
         return False
@@ -1218,6 +1221,23 @@ def priority_orders_cover_invoice(products, orders, destination):
                 model_matches = [candidate for candidate in rows if _candidate_matches(candidate)]
                 if len(model_matches) == 1:
                     row = model_matches[0]
+            if row is None:
+                ref_code = ''
+                if not barcode:
+                    inv_code = product['code'].strip().upper()
+                    if inv_code in model_tokens(inv_code):
+                        ref_code = inv_code
+                    else:
+                        ref_code = numeric_supplier_reference(product)
+                if not ref_code:
+                    ref_code = confirmed_description_reference(product)
+                if ref_code:
+                    ref_matches = [
+                        candidate for candidate in rows
+                        if str(candidate.get('reference') or '').strip().upper() == ref_code
+                    ]
+                    if len(ref_matches) == 1:
+                        row = ref_matches[0]
         if row is None:
             return False
         if (row['sku'] not in preferred_skus or sku_counts[row['sku']] != 1 or

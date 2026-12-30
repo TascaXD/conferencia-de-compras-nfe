@@ -46,6 +46,17 @@ def confirmed_description_reference(item):
     return ''
 
 
+def numeric_supplier_reference(item):
+    code = str(item.get('code') or '').strip().upper()
+    if not re.fullmatch(r'[0-9]{4,14}', code) or int(code) < 100:
+        return ''
+    name = str(item.get('name') or '').upper()
+    for token in re.findall(r'[A-Z0-9]+(?:[._/-]+[A-Z0-9]+)*', name):
+        if code in token and token != code:
+            return ''
+    return code
+
+
 def voltage_ranges(description):
     ranges = []
     upper = description.upper()

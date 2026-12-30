@@ -13,7 +13,7 @@ from typing import NamedTuple
 import unicodedata
 import xml.etree.ElementTree as ET
 from importar_pedidos import (DESTINATION_BRANCHES, cnpj, confirmed_description_reference, destination_branch, gtin,
-                             import_orders, supplier_relationship)
+                             import_orders, numeric_supplier_reference, supplier_relationship)
 
 
 from identidade_produto import (PACK_TOKEN, pack_sizes, pack_unit, compact_model_key,
@@ -338,6 +338,8 @@ def evaluate_with_differences(invoice, source, choices=None):
                     exact_model_skus.update(homoglyph_models.get(key, ()))
                 if not exact_model_skus and (ckey := compact_model_key(invoice_code)):
                     exact_model_skus.update(compact_models.get(ckey, ()))
+            elif num_ref := numeric_supplier_reference(item):
+                exact_model_skus.update(order_references.get(num_ref, ()))
             for invoice_model in linkable_fiscal:
                 matched = declared_models.get(invoice_model, set()) | description_models.get(invoice_model, set())
                 if not matched and (key := homoglyph_model_key(invoice_model)):
